@@ -33,11 +33,7 @@ function Set-GuardProgress([string] $ProgressStage) {
 }
 
 function Get-GuardState {
-    # Every owned name starts with 'TunnelGuard-' and every legacy name with
-    # 'Server4KillSwitch-', so this name query returns a superset of the rules
-    # the exact filters below keep (wildcard name match is case-insensitive,
-    # like -in). Errors stay terminating, as with the full listing.
-    $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name 'TunnelGuard-*','Server4KillSwitch-*')
+    $rules = @(Get-GuardRules 'ActiveStore' ($owned + $legacy))
     $ours = @($rules | Where-Object Name -in $owned)
     $old = @($rules | Where-Object Name -in $legacy)
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
@@ -61,24 +57,59 @@ function Refresh-Policy {
     if ($LASTEXITCODE -ne 0) { throw 'Failed to apply Windows policy (gpupdate).' }
 }
 
+function Get-GuardRules([string] $PolicyStore, [string[]] $Names) {
+    Get-NetFirewallRule -PolicyStore $PolicyStore -Name 'TunnelGuard-*','Server4KillSwitch-*' |
+        Where-Object Name -in $Names
+}
+
 function Remove-GuardRules([string[]] $Names) {
-    $policyRules = @(Get-NetFirewallRule -PolicyStore $store -ErrorAction SilentlyContinue)
-    foreach ($rule in ($policyRules | Where-Object Name -in $Names)) {
+    foreach ($rule in (Get-GuardRules $store $Names)) {
         Remove-NetFirewallRule -PolicyStore $store -Name $rule.Name
     }
+}
+
+function Test-SavedProfiles([string] $PolicyStore, [object[]] $Saved) {
+    $profiles = @(Get-NetFirewallProfile -PolicyStore $PolicyStore)
+    foreach ($item in $Saved) {
+        $profile = $profiles | Where-Object Name -eq $item.Name
+        if (-not $profile -or [string]$profile.Enabled -ne [string]$item.Enabled -or
+            [string]$profile.DefaultOutboundAction -ne [string]$item.DefaultOutboundAction -or
+            [string]$profile.AllowLocalFirewallRules -ne [string]$item.AllowLocalFirewallRules) { return $false }
+    }
+    return $true
 }
 
 function Restore-Guard {
     if (-not (Test-Path -LiteralPath $backup)) { throw 'The backup of the previous policy is missing.' }
     $saved = @(Import-Clixml -LiteralPath $backup)
-    if ($saved.Count -ne 3) { throw 'The firewall backup is incomplete.' }
-    foreach ($item in $saved) {
-        Set-NetFirewallProfile -PolicyStore $store -Name $item.Name -Enabled $item.Enabled `
-            -DefaultOutboundAction $item.DefaultOutboundAction -AllowLocalFirewallRules $item.AllowLocalFirewallRules
+    if ($saved.Count -ne 3 -or @(Compare-Object @('Domain','Private','Public') @($saved.Name)).Count -ne 0) {
+        throw 'The firewall backup does not contain all three Windows profiles.'
     }
-    Remove-GuardRules $owned
-    Refresh-Policy
-    if (Get-NetFirewallRule -PolicyStore ActiveStore -Name 'TunnelGuard-*' -ErrorAction SilentlyContinue) {
+    foreach ($item in $saved) {
+        if ([string]$item.Enabled -notin @('True','False','NotConfigured') -or
+            [string]$item.DefaultOutboundAction -notin @('Allow','Block','NotConfigured') -or
+            [string]$item.AllowLocalFirewallRules -notin @('True','False','NotConfigured')) {
+            throw 'The firewall backup contains an invalid profile setting.'
+        }
+    }
+
+    $alreadyRestored = (Test-SavedProfiles $store $saved) -and (Test-SavedProfiles 'RSOP' $saved) -and
+        -not (Get-GuardRules $store $owned) -and -not (Get-GuardRules 'ActiveStore' $owned)
+    if (-not $alreadyRestored) {
+        foreach ($item in $saved) {
+            Set-NetFirewallProfile -PolicyStore $store -Name $item.Name -Enabled ([string]$item.Enabled) `
+                -DefaultOutboundAction ([string]$item.DefaultOutboundAction) -AllowLocalFirewallRules ([string]$item.AllowLocalFirewallRules)
+        }
+        Remove-GuardRules $owned
+        Set-GuardProgress 'policy'
+        try {
+            Refresh-Policy
+        } catch {
+            # gpupdate can time out after the firewall policy has already applied.
+            if (-not (Test-SavedProfiles 'RSOP' $saved) -or (Get-GuardRules 'ActiveStore' $owned)) { throw }
+        }
+    }
+    if (-not (Test-SavedProfiles $store $saved) -or (Get-GuardRules 'ActiveStore' $owned)) {
         throw 'Some guard rules are still active. The backup was kept.'
     }
     Remove-Item -LiteralPath $backup
@@ -273,8 +304,8 @@ try {
     if ($Action -eq 'WfpDisable') {
         $stage = 'RESTORE'
         Set-GuardProgress 'restore'
-        if ($state -notin @('Off','LegacyInactive')) { Restore-Guard }
         Invoke-WfpWorker 'Remove'
+        if ($state -notin @('Off','LegacyInactive')) { Restore-Guard }
         exit 0
     }
 
