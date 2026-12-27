@@ -1,25 +1,79 @@
 import {
+  Activity,
   Check,
   Download,
+  FileCode2,
   Gauge,
   Globe,
+  KeyRound,
+  LayoutGrid,
   Link2,
+  List,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Server,
+  ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   Wrench,
+  X,
+  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { useApp } from "../AppContext";
 import { api, errorText } from "../api/backend";
-import type { ManagedCoreStatus, ProfilesView } from "../api/types";
+import type { ManagedCoreStatus, NodeSummary, ProfilesView } from "../api/types";
 import { Button } from "../components/Button";
-import { Banner, Field, InlineError, PageHeader, SectionHead } from "../components/Layout";
+import { Banner, Field, InlineError, PageHeader } from "../components/Layout";
 import { useToasts } from "../components/Toasts";
-import { cx } from "../domain/format";
+import { cx, plural } from "../domain/format";
+
+const AUTO_NODE_ID = "__AUTO__";
+const FLAG_RE = /^((?:[\u{1F1E6}-\u{1F1FF}]{2})|(?:🏴[\u{E0061}-\u{E007F}]+))\s*/u;
+
+type ImportTab = "sub" | "keys" | "clients";
+type DelayState = number | "err" | "loading";
+
+function splitFlagAndName(name: string): { flag: string | null; label: string } {
+  const match = FLAG_RE.exec(name.trim());
+  if (match?.[1]) {
+    return { flag: match[1], label: name.trim().slice(match[0].length).trim() || name.trim() };
+  }
+  const lower = name.toLowerCase();
+  if (lower.includes("finland") || lower.includes("helsinki")) return { flag: "🇫🇮", label: name };
+  if (lower.includes("frankfurt") || lower.includes("germany")) return { flag: "🇩🇪", label: name };
+  if (lower.includes("amsterdam") || lower.includes("netherlands")) return { flag: "🇳🇱", label: name };
+  if (lower.includes("server-4") || lower.includes("deadlock")) return { flag: "⚡", label: name };
+  return { flag: null, label: name };
+}
+
+function protocolBadge(protocol: string): string {
+  const p = protocol.toLowerCase();
+  if (p === "hysteria2" || p === "hy2") return "HY2";
+  if (p === "wireguard") return "WG";
+  if (p === "shadowsocks" || p === "ss") return "SS";
+  return p.toUpperCase();
+}
+
+function formatUpdated(ms: number): string {
+  if (!ms) return "не обновлялась";
+  const diffMin = Math.max(0, Math.round((Date.now() - ms) / 60_000));
+  if (diffMin < 1) return "только что";
+  if (diffMin < 60) return `${diffMin} мин назад`;
+  const diffHours = Math.round(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} ч назад`;
+  return new Date(ms).toLocaleDateString("ru-RU", { day: "2-digit", month: "short" });
+}
+
+function delayTone(delay: DelayState | undefined): string {
+  if (typeof delay !== "number") return "";
+  if (delay < 110) return "ping-fast";
+  if (delay < 240) return "ping-mid";
+  return "ping-slow";
+}
 
 export function ProfilesPage() {
   const app = useApp();
@@ -32,6 +86,9 @@ export function ProfilesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [importTab, setImportTab] = useState<ImportTab>("sub");
+
   const [subName, setSubName] = useState("");
   const [subUrl, setSubUrl] = useState("");
   const [addingSub, setAddingSub] = useState(false);
@@ -39,12 +96,18 @@ export function ProfilesPage() {
   const [rawText, setRawText] = useState("");
   const [importingText, setImportingText] = useState(false);
   const [importingV2, setImportingV2] = useState(false);
+  const [importingMixin, setImportingMixin] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [coreBusy, setCoreBusy] = useState(false);
 
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
-  const [delays, setDelays] = useState<Record<string, number | "err" | "loading">>({});
+  const [protocolFilter, setProtocolFilter] = useState<string>("all");
+  const [sortByPing, setSortByPing] = useState(false);
+  const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
+
+  const [delays, setDelays] = useState<Record<string, DelayState>>({});
+  const [pingingAll, setPingingAll] = useState(false);
   const [refreshingSub, setRefreshingSub] = useState<string | null>(null);
   const [selectingNode, setSelectingNode] = useState<string | null>(null);
 
@@ -69,6 +132,7 @@ export function ProfilesPage() {
         setProfiles(p);
         setCore(c);
         setError(null);
+        if (p.nodes.length === 0) setDrawerOpen(true);
       })
       .catch((reason: unknown) => {
         if (active) setError(errorText(reason));
@@ -91,7 +155,7 @@ export function ProfilesPage() {
         core_path: prov.core_path,
         adapter:
           configured.adapter && configured.adapter !== "Mihomo" ? configured.adapter : "TunnelGuard-TUN",
-        proxy_port: configured.proxy_port || 10808,
+        proxy_port: !configured.proxy_port || configured.proxy_port === 10808 ? 17890 : configured.proxy_port,
         controller_port: configured.controller_port || 19090,
       };
       await api.saveSettings(next, configured);
@@ -99,7 +163,7 @@ export function ProfilesPage() {
       toasts.push({
         tone: "success",
         title: "Встроенное ядро готово",
-        text: `Скопировано ядро Mihomo (${prov.copied_wintun ? "с wintun.dll" : "без wintun.dll"}) и включён встроенный режим.`,
+        text: `Ядро Mihomo подготовлено (${prov.copied_wintun ? "с wintun.dll" : "без wintun.dll"}), порт ${next.proxy_port}.`,
       });
       await loadAll();
       await app.refreshAll();
@@ -117,9 +181,7 @@ export function ProfilesPage() {
       setCore(next);
       toasts.push({
         tone: "success",
-        text: start
-          ? `VPN-ядро запущено (${next.adapter}, порт ${next.proxy_port}).`
-          : "VPN-ядро остановлено.",
+        text: start ? `VPN запущен (${next.adapter}, порт ${next.proxy_port}).` : "VPN остановлен.",
       });
       await app.refreshAll();
     } catch (reason) {
@@ -143,10 +205,11 @@ export function ProfilesPage() {
       setProfiles(view);
       setSubName("");
       setSubUrl("");
+      setDrawerOpen(false);
       toasts.push({
         tone: report.note ? "info" : "success",
-        title: `Подписка добавлена (${report.added_nodes} узлов)`,
-        text: report.note ?? "Узлы готовы к использованию.",
+        title: `Подписка добавлена (+${report.added_nodes})`,
+        text: report.note ?? "Серверы готовы к подключению.",
       });
       await loadAll();
     } catch (reason) {
@@ -164,9 +227,10 @@ export function ProfilesPage() {
       const [view, report] = await api.profilesImportText(rawText);
       setProfiles(view);
       setRawText("");
+      setDrawerOpen(false);
       toasts.push({
         tone: "success",
-        text: `Импортировано узлов: ${report.added_nodes}${report.skipped ? ` (пропущено дублей: ${report.skipped})` : ""}.`,
+        text: `Добавлено серверов: ${report.added_nodes}${report.skipped ? ` (пропущено дублей: ${report.skipped})` : ""}.`,
       });
       await loadAll();
     } catch (reason) {
@@ -181,9 +245,10 @@ export function ProfilesPage() {
     try {
       const [view, report] = await api.profilesImportV2rayTun();
       setProfiles(view);
+      setDrawerOpen(false);
       toasts.push({
         tone: "success",
-        title: `Импорт из v2RayTun завершён`,
+        title: "Импорт из v2RayTun завершён",
         text: `Подписок: +${report.added_subscriptions}, узлов: +${report.added_nodes}.${report.note ? ` ${report.note}` : ""}`,
       });
       await loadAll();
@@ -194,6 +259,25 @@ export function ProfilesPage() {
     }
   }
 
+  async function importFromV2raynMixin() {
+    setImportingMixin(true);
+    try {
+      const report = await api.managedCoreImportMixin(null);
+      setDrawerOpen(false);
+      toasts.push({
+        tone: "success",
+        title: "Настройки Mihomo / Mixin.yaml импортированы",
+        text: `Правил: +${report.added_rules}, исключений TUN: ${report.route_exclude_count}, узлов: +${report.added_nodes}, stack: ${report.tun_stack}.`,
+      });
+      await app.reloadConfig();
+      await loadAll();
+    } catch (reason) {
+      toasts.push({ tone: "error", title: "Не удалось импортировать Mixin.yaml", text: errorText(reason) });
+    } finally {
+      setImportingMixin(false);
+    }
+  }
+
   async function refreshSub(id: string) {
     setRefreshingSub(id);
     try {
@@ -201,7 +285,7 @@ export function ProfilesPage() {
       setProfiles(view);
       toasts.push({
         tone: report.note ? "error" : "success",
-        text: report.note ?? `Обновлено узлов: ${report.added_nodes}.`,
+        text: report.note ?? `Подписка обновлена (${report.added_nodes} узлов).`,
       });
     } catch (reason) {
       toasts.push({ tone: "error", text: errorText(reason) });
@@ -214,6 +298,7 @@ export function ProfilesPage() {
     try {
       const view = await api.profilesDeleteSubscription(id);
       setProfiles(view);
+      if (sourceFilter === id) setSourceFilter("all");
       toasts.push({ tone: "info", text: "Подписка и её узлы удалены." });
     } catch (reason) {
       toasts.push({ tone: "error", text: errorText(reason) });
@@ -221,13 +306,20 @@ export function ProfilesPage() {
   }
 
   async function selectNode(id: string) {
+    if (profiles?.active_node_id === id) return;
     setSelectingNode(id);
     try {
       const view = await api.profilesSelectNode(id);
       setProfiles(view);
       const st = await api.managedCoreStatus();
       setCore(st);
-      toasts.push({ tone: "success", text: "Активный VPN-узел переключён." });
+      toasts.push({
+        tone: "success",
+        text:
+          id === AUTO_NODE_ID
+            ? "Включён автовыбор быстрейшего сервера (AUTO)."
+            : "Активный сервер переключён.",
+      });
     } catch (reason) {
       toasts.push({ tone: "error", text: errorText(reason) });
     } finally {
@@ -254,11 +346,25 @@ export function ProfilesPage() {
     }
   }
 
+  const manualCount = useMemo(
+    () => (profiles?.nodes ?? []).filter((n) => n.source_id === "manual").length,
+    [profiles],
+  );
+
+  const protocols = useMemo(() => {
+    const set = new Set<string>();
+    for (const n of profiles?.nodes ?? []) {
+      set.add(n.protocol.toLowerCase());
+    }
+    return Array.from(set).sort();
+  }, [profiles]);
+
   const nodes = useMemo(() => {
     const list = profiles?.nodes ?? [];
     const q = query.trim().toLowerCase();
-    return list.filter((n) => {
+    const filtered = list.filter((n) => {
       if (sourceFilter !== "all" && n.source_id !== sourceFilter) return false;
+      if (protocolFilter !== "all" && n.protocol.toLowerCase() !== protocolFilter) return false;
       return (
         !q ||
         n.name.toLowerCase().includes(q) ||
@@ -266,23 +372,72 @@ export function ProfilesPage() {
         n.server_hint.toLowerCase().includes(q)
       );
     });
-  }, [profiles, query, sourceFilter]);
+    if (!sortByPing) return filtered;
+    return [...filtered].sort((a, b) => {
+      const da = delays[a.id];
+      const db = delays[b.id];
+      const va = typeof da === "number" ? da : da === "err" ? 99999 : 50000;
+      const vb = typeof db === "number" ? db : db === "err" ? 99999 : 50000;
+      return va - vb;
+    });
+  }, [profiles, query, sourceFilter, protocolFilter, sortByPing, delays]);
 
+  async function pingVisibleNodes() {
+    if (!core?.running || nodes.length === 0 || pingingAll) return;
+    setPingingAll(true);
+    const targets = nodes.slice(0, 40);
+    const batchSize = 5;
+    try {
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const batch = targets.slice(i, i + batchSize);
+        await Promise.all(batch.map((n) => pingNode(n.id)));
+      }
+      setSortByPing(true);
+    } finally {
+      setPingingAll(false);
+    }
+  }
+
+  const activeNode: NodeSummary | null = useMemo(() => {
+    if (!profiles?.active_node_id || profiles.active_node_id === AUTO_NODE_ID) return null;
+    return profiles.nodes.find((n) => n.id === profiles.active_node_id) ?? null;
+  }, [profiles]);
+
+  const isAutoActive = profiles?.active_node_id === AUTO_NODE_ID;
   const isManaged = configured.core_mode === "managed_mihomo";
+  const activeParsed = activeNode ? splitFlagAndName(activeNode.name) : null;
 
   return (
     <div className="page page-profiles">
       <PageHeader
-        title="Профили и VPN"
-        lead="Единый VPN-клиент внутри Tunnel Guard: любые подписки и ключи, чистый DoH DNS без утечек и мгновенное переключение серверов."
+        title="Подписки и серверы"
+        lead="Все твои VPN-подписки, личные серверы и настройки Mihomo в одном месте."
         actions={
-          <Button size="sm" variant="ghost" icon={RefreshCw} onClick={() => void loadAll()}>
-            Обновить
-          </Button>
+          <div className="node-row-actions">
+            <Button
+              size="sm"
+              variant={drawerOpen ? "ghost" : "primary"}
+              icon={drawerOpen ? X : Plus}
+              onClick={() => setDrawerOpen((v) => !v)}
+            >
+              {drawerOpen ? "Скрыть импорт" : "Добавить"}
+            </Button>
+            <Button size="sm" variant="ghost" icon={RefreshCw} onClick={() => void loadAll()}>
+              Обновить
+            </Button>
+          </div>
         }
       />
 
       {error && <InlineError>{error}</InlineError>}
+
+      {core && !core.installed_for_all_users && (
+        <Banner tone="warn" title="Запуск из пользовательской папки — UAC для TUN и WFP заблокирован">
+          Windows и политика безопасности TunDeck запрещают повышать права из папки пользователя. Установи
+          свежий установщик <span className="mono">TunDeck_0.6.0-preview.4_x64-setup.exe</span> в{" "}
+          <span className="mono">Program Files\TunDeck</span>, чтобы запускать встроенный VPN и Kill Switch.
+        </Banner>
+      )}
 
       {!isManaged && (
         <Banner
@@ -300,28 +455,74 @@ export function ProfilesPage() {
             </Button>
           }
         >
-          Чтобы Tunnel Guard сам управлял VPN-подключением, подписками, чистым DNS и трафиком — переключись на
-          встроенное ядро Mihomo одной кнопкой (при выключенной защите).
+          Переключись на встроенное ядро TunDeck (Mihomo), чтобы управлять подписками, серверами, чистым DoH
+          DNS и правилами без сторонних клиентов.
         </Banner>
       )}
 
-      <section className="panel core-control-panel">
-        <div className="core-control-head">
-          <div>
-            <div className="core-control-title">
+      {/* Active VPN Hero Card */}
+      <section className={cx("panel vpn-hero", core?.running && "vpn-hero-live")}>
+        <div className="vpn-hero-main">
+          <div className="vpn-hero-left">
+            <div className="vpn-status-pill">
               <span className={cx("dot", core?.running ? "dot-good" : "dot-idle")} />
-              <h2>Встроенное VPN-ядро {core?.version ? `(${core.version})` : ""}</h2>
+              <span>{core?.running ? "VPN подключён" : "VPN остановлен"}</span>
+              {core?.version && <span className="chip mono">Mihomo {core.version}</span>}
             </div>
-            <p className="muted">
-              {core?.running
-                ? `Активный сервер: ${core.active_proxy ?? "—"} · TUN: ${core.adapter} · Прокси: 127.0.0.1:${core.proxy_port}`
-                : core?.core_installed
-                  ? `Ядро установлено (${core.node_count} узлов). Закрой сторонние VPN-клиенты (v2RayTun / v2rayN) перед запуском.`
-                  : "Ядро mihomo.exe ещё не подготовлено. Нажми «Подготовить ядро»."}
-            </p>
+            <div className="vpn-hero-server">
+              {isAutoActive ? (
+                <>
+                  <span className="vpn-flag-box">
+                    <Zap size={18} />
+                  </span>
+                  <div>
+                    <h2 className="vpn-hero-name">AUTO — Быстрейший сервер</h2>
+                    <p className="muted vpn-hero-sub">
+                      {core?.active_proxy && core.active_proxy !== "AUTO"
+                        ? `Текущий маршрут: ${core.active_proxy}`
+                        : "Автоматический выбор узла с минимальной задержкой"}
+                    </p>
+                  </div>
+                </>
+              ) : activeNode && activeParsed ? (
+                <>
+                  <span className="vpn-flag-box">{activeParsed.flag ?? <Globe size={18} />}</span>
+                  <div className="vpn-hero-text">
+                    <h2 className="vpn-hero-name" title={activeNode.name}>
+                      {activeParsed.label}
+                    </h2>
+                    <p className="muted vpn-hero-sub mono">
+                      {protocolBadge(activeNode.protocol)} · {activeNode.server_hint}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="vpn-hero-text">
+                  <h2 className="vpn-hero-name">Сервер не выбран</h2>
+                  <p className="muted vpn-hero-sub">
+                    Добавь подписку, ключи или импортируй серверы из v2RayTun / v2rayN.
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="vpn-meta-chips">
+              <span className="chip mono">TUN: {core?.adapter ?? configured.adapter}</span>
+              <span className="chip mono">Порт: {core?.proxy_port ?? configured.proxy_port}</span>
+              <span className="chip mono">Stack: {core?.tun_stack ?? configured.tun_stack}</span>
+              {(core?.route_exclude_count ?? configured.route_exclude_addresses.length) > 0 && (
+                <span className="chip">
+                  Исключения TUN: {core?.route_exclude_count ?? configured.route_exclude_addresses.length}
+                </span>
+              )}
+              <span className="chip">
+                {profiles?.nodes.length ?? 0}{" "}
+                {plural(profiles?.nodes.length ?? 0, "сервер", "сервера", "серверов")}
+              </span>
+            </div>
             {core?.last_error && <p className="core-err-line mono">{core.last_error}</p>}
           </div>
-          <div className="core-control-actions">
+
+          <div className="vpn-hero-actions">
             {!core?.core_installed && (
               <Button icon={Wrench} busy={provisioning} onClick={() => void enableManagedMode()}>
                 Подготовить ядро
@@ -329,7 +530,7 @@ export function ProfilesPage() {
             )}
             {core?.running ? (
               <Button variant="danger" icon={Square} busy={coreBusy} onClick={() => void toggleCore(false)}>
-                Остановить VPN
+                Отключить
               </Button>
             ) : (
               <Button
@@ -347,223 +548,510 @@ export function ProfilesPage() {
                 }
                 onClick={() => void toggleCore(true)}
               >
-                Запустить VPN
+                Подключить VPN
               </Button>
             )}
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={Activity}
+              onClick={() => app.navigate("overview")}
+              title="Открыть реальную проверку IP, DNS и сайтов"
+            >
+              Проверить связь
+            </Button>
           </div>
         </div>
       </section>
 
-      <div className="profiles-import-grid">
-        <form className="panel import-card" onSubmit={(e) => void addSub(e)}>
-          <SectionHead title="Добавить подписку по URL" />
-          <Field label="Название (необязательно)">
-            {(props) => (
-              <input
-                {...props}
-                value={subName}
-                placeholder="Например: Основной VPN"
-                onChange={(e) => setSubName(e.target.value)}
-              />
-            )}
-          </Field>
-          <Field label="Ссылка подписки (https://...)">
-            {(props) => (
-              <input
-                {...props}
-                className="mono"
-                value={subUrl}
-                placeholder="https://..."
-                spellCheck={false}
-                onChange={(e) => setSubUrl(e.target.value)}
-              />
-            )}
-          </Field>
-          <div className="import-actions">
-            <Button type="submit" variant="primary" icon={Link2} busy={addingSub} disabled={!subUrl.trim()}>
-              Загрузить подписку
-            </Button>
-            {profiles?.v2raytun_available && (
-              <Button
+      {/* Collapsible Import Drawer */}
+      {drawerOpen && (
+        <section className="panel import-drawer">
+          <div className="import-drawer-head">
+            <div className="segmented" role="tablist" aria-label="Способ добавления">
+              <button
                 type="button"
-                variant="ghost"
-                icon={Download}
-                busy={importingV2}
-                onClick={() => void importFromV2rayTun()}
+                role="tab"
+                aria-selected={importTab === "sub"}
+                className={cx("seg-btn", importTab === "sub" && "seg-active")}
+                onClick={() => setImportTab("sub")}
               >
-                Импорт из v2RayTun
-              </Button>
-            )}
+                <Link2 size={13} aria-hidden /> Подписка URL
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importTab === "keys"}
+                className={cx("seg-btn", importTab === "keys" && "seg-active")}
+                onClick={() => setImportTab("keys")}
+              >
+                <KeyRound size={13} aria-hidden /> Ключи / .conf / YAML
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importTab === "clients"}
+                className={cx("seg-btn", importTab === "clients" && "seg-active")}
+                onClick={() => setImportTab("clients")}
+              >
+                <Download size={13} aria-hidden /> Импорт из клиентов
+              </button>
+            </div>
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={X}
+              aria-label="Закрыть панель импорта"
+              onClick={() => setDrawerOpen(false)}
+            />
           </div>
-        </form>
 
-        <form className="panel import-card" onSubmit={(e) => void importRaw(e)}>
-          <SectionHead title="Вставить ключи, AmneziaWG/WireGuard .conf, YAML или JSON" />
-          <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, AmneziaWG/WG .conf, Clash YAML, Xray JSON">
-            {(props) => (
-              <textarea
-                {...props}
-                className="mono import-textarea"
-                rows={4}
-                value={rawText}
-                placeholder="Вставь одну или несколько ссылок ключей, либо YAML/JSON конфиг..."
-                spellCheck={false}
-                onChange={(e) => setRawText(e.target.value)}
-              />
-            )}
-          </Field>
-          <div className="import-actions">
-            <Button type="submit" icon={Plus} busy={importingText} disabled={!rawText.trim()}>
-              Импортировать ключи
-            </Button>
-          </div>
-        </form>
-      </div>
-
-      {(profiles?.subscriptions.length ?? 0) > 0 && (
-        <section className="panel">
-          <SectionHead title={`Подписки (${profiles?.subscriptions.length ?? 0})`} />
-          <div className="subs-list">
-            {profiles?.subscriptions.map((sub) => (
-              <div key={sub.id} className="sub-row">
-                <div className="sub-info">
-                  <div className="sub-title">
-                    <strong>{sub.name}</strong>
-                    <span className="chip mono">{sub.host_hint}</span>
-                    <span className="muted">{sub.node_count} узлов</span>
-                  </div>
-                  {sub.last_error && <div className="sub-error">{sub.last_error}</div>}
-                </div>
-                <div className="sub-actions">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={RefreshCw}
-                    busy={refreshingSub === sub.id}
-                    onClick={() => void refreshSub(sub.id)}
-                  >
-                    Обновить
-                  </Button>
-                  <Button size="sm" variant="ghost" icon={Trash2} onClick={() => void removeSub(sub.id)}>
-                    Удалить
-                  </Button>
-                </div>
+          {importTab === "sub" && (
+            <form className="import-form-inline" onSubmit={(e) => void addSub(e)}>
+              <div className="field-row">
+                <Field label="Название (необязательно)" className="field-port">
+                  {(props) => (
+                    <input
+                      {...props}
+                      value={subName}
+                      placeholder="Основной VPN"
+                      onChange={(e) => setSubName(e.target.value)}
+                    />
+                  )}
+                </Field>
+                <Field label="Ссылка подписки (https://...)" className="field-grow">
+                  {(props) => (
+                    <input
+                      {...props}
+                      className="mono"
+                      value={subUrl}
+                      placeholder="https://..."
+                      spellCheck={false}
+                      onChange={(e) => setSubUrl(e.target.value)}
+                    />
+                  )}
+                </Field>
               </div>
-            ))}
-          </div>
+              <div className="import-actions">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  icon={Link2}
+                  busy={addingSub}
+                  disabled={!subUrl.trim()}
+                >
+                  Загрузить подписку
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {importTab === "keys" && (
+            <form className="import-form-inline" onSubmit={(e) => void importRaw(e)}>
+              <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, AmneziaWG/WG .conf, Clash/Mihomo YAML, Xray JSON">
+                {(props) => (
+                  <textarea
+                    {...props}
+                    className="mono import-textarea"
+                    rows={5}
+                    value={rawText}
+                    placeholder="Вставь ссылки ключей, содержимое .conf от AmneziaWG/WireGuard или YAML/JSON конфиг..."
+                    spellCheck={false}
+                    onChange={(e) => setRawText(e.target.value)}
+                  />
+                )}
+              </Field>
+              <div className="import-actions">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  icon={Plus}
+                  busy={importingText}
+                  disabled={!rawText.trim()}
+                >
+                  Импортировать узлы
+                </Button>
+              </div>
+            </form>
+          )}
+
+          {importTab === "clients" && (
+            <div className="client-import-grid">
+              <div className="client-import-card">
+                <div className="client-import-head">
+                  <Sparkles size={16} />
+                  <strong>v2RayTun</strong>
+                </div>
+                <p className="muted">
+                  Перенесёт активные подписки и личные ключи из локального v2RayTun (истёкшие подписки
+                  пропускаются автоматически).
+                </p>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={Download}
+                  busy={importingV2}
+                  disabledReason={
+                    profiles?.v2raytun_available ? null : "Локальные настройки v2RayTun не найдены."
+                  }
+                  onClick={() => void importFromV2rayTun()}
+                >
+                  Импортировать из v2RayTun
+                </Button>
+              </div>
+
+              <div className="client-import-card">
+                <div className="client-import-head">
+                  <FileCode2 size={16} />
+                  <strong>v2rayN / Mihomo (Mixin.yaml)</strong>
+                </div>
+                <p className="muted">
+                  Перенесёт правила обхода (Steam, Deadlock, CS2, Sunshine, Radmin, домены), стек gVisor,
+                  исключения TUN (<span className="mono">route-exclude-address</span>) и кастомные
+                  YAML-профили.
+                </p>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={Download}
+                  busy={importingMixin}
+                  disabledReason={
+                    profiles?.v2rayn_mixin_available ? null : "Mixin.yaml от v2rayN не найден на диске."
+                  }
+                  onClick={() => void importFromV2raynMixin()}
+                >
+                  Импортировать из Mihomo / Mixin
+                </Button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
-      <section className="panel">
-        <SectionHead title={`Серверы (${nodes.length})`}>
-          <div className="rules-tools">
-            <label className="search">
-              <Search size={14} aria-hidden />
-              <input value={query} placeholder="Поиск узла…" onChange={(e) => setQuery(e.target.value)} />
-            </label>
-            {(profiles?.subscriptions.length ?? 0) > 0 && (
-              <select
-                aria-label="Фильтр источника"
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
+      {/* Subscription / Source Selector Cards */}
+      <section className="sub-cards-section" aria-label="Источники и подписки">
+        <div className="sub-cards-grid">
+          <div
+            role="button"
+            tabIndex={0}
+            className={cx("panel sub-card", sourceFilter === "all" && "sub-card-active")}
+            onClick={() => setSourceFilter("all")}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setSourceFilter("all");
+              }
+            }}
+          >
+            <div className="sub-card-top">
+              <span className="sub-card-icon">
+                <Server size={15} />
+              </span>
+              <strong>Все серверы</strong>
+              <span className="sub-count num">{profiles?.nodes.length ?? 0}</span>
+            </div>
+            <p className="muted sub-card-meta">
+              {(profiles?.subscriptions.length ?? 0) > 0
+                ? `${profiles?.subscriptions.length ?? 0} ${plural(profiles?.subscriptions.length ?? 0, "подписка", "подписки", "подписок")} · ${manualCount} ручных`
+                : "Все доступные узлы"}
+            </p>
+          </div>
+
+          {profiles?.subscriptions.map((sub) => {
+            const active = sourceFilter === sub.id;
+            return (
+              <div
+                key={sub.id}
+                role="button"
+                tabIndex={0}
+                className={cx(
+                  "panel sub-card",
+                  active && "sub-card-active",
+                  sub.last_error && "sub-card-err",
+                )}
+                onClick={() => setSourceFilter(sub.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSourceFilter(sub.id);
+                  }
+                }}
               >
-                <option value="all">Все источники</option>
-                <option value="manual">Ручные ключи</option>
-                {profiles?.subscriptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
+                <div className="sub-card-top">
+                  <span className="sub-card-icon">
+                    <Link2 size={15} />
+                  </span>
+                  <strong className="cell-text" title={sub.name}>
+                    {sub.name}
+                  </strong>
+                  <span className="sub-count num">{sub.node_count}</span>
+                </div>
+                <div className="sub-card-bottom">
+                  <span className="muted sub-card-meta mono cell-text" title={sub.host_hint}>
+                    {sub.host_hint} · {formatUpdated(sub.updated_at)}
+                  </span>
+                  <div
+                    className="sub-card-btns"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={RefreshCw}
+                      busy={refreshingSub === sub.id}
+                      title="Обновить подписку"
+                      aria-label={`Обновить подписку ${sub.name}`}
+                      onClick={() => void refreshSub(sub.id)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={Trash2}
+                      title="Удалить подписку"
+                      aria-label={`Удалить подписку ${sub.name}`}
+                      onClick={() => void removeSub(sub.id)}
+                    />
+                  </div>
+                </div>
+                {sub.last_error && <div className="sub-error">{sub.last_error}</div>}
+              </div>
+            );
+          })}
+
+          {manualCount > 0 && (
+            <div
+              role="button"
+              tabIndex={0}
+              className={cx("panel sub-card", sourceFilter === "manual" && "sub-card-active")}
+              onClick={() => setSourceFilter("manual")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setSourceFilter("manual");
+                }
+              }}
+            >
+              <div className="sub-card-top">
+                <span className="sub-card-icon">
+                  <ShieldCheck size={15} />
+                </span>
+                <strong>Личные / Ручные</strong>
+                <span className="sub-count num">{manualCount}</span>
+              </div>
+              <p className="muted sub-card-meta">Свои серверы, SSH-цепочки, AmneziaWG</p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Servers Section */}
+      <section className="panel servers-panel">
+        <div className="servers-toolbar">
+          <div className="servers-toolbar-left">
+            <h2>
+              Серверы <span className="muted num">({nodes.length})</span>
+            </h2>
+            <label className="search search-wide">
+              <Search size={14} aria-hidden />
+              <input
+                value={query}
+                placeholder="Поиск по стране, названию, хосту…"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            {protocols.length > 1 && (
+              <div className="proto-pills" role="group" aria-label="Фильтр протокола">
+                <button
+                  type="button"
+                  className={cx("proto-pill", protocolFilter === "all" && "proto-pill-active")}
+                  onClick={() => setProtocolFilter("all")}
+                >
+                  Все
+                </button>
+                {protocols.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className={cx("proto-pill mono", protocolFilter === p && "proto-pill-active")}
+                    onClick={() => setProtocolFilter(p)}
+                  >
+                    {protocolBadge(p)}
+                  </button>
                 ))}
-              </select>
+              </div>
             )}
           </div>
-        </SectionHead>
+
+          <div className="servers-toolbar-right">
+            {core?.running && nodes.length > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={Gauge}
+                busy={pingingAll}
+                onClick={() => void pingVisibleNodes()}
+              >
+                {pingingAll ? "Замеряю…" : "Пинг всех"}
+              </Button>
+            )}
+            <button
+              type="button"
+              className={cx("proto-pill", sortByPing && "proto-pill-active")}
+              onClick={() => setSortByPing((v) => !v)}
+              title="Сортировать по задержке"
+            >
+              По пингу
+            </button>
+            <div className="segmented" role="group" aria-label="Вид списка">
+              <button
+                type="button"
+                className={cx("seg-btn", viewMode === "grid" && "seg-active")}
+                title="Карточки"
+                aria-label="Карточки"
+                onClick={() => setViewMode("grid")}
+              >
+                <LayoutGrid size={13} />
+              </button>
+              <button
+                type="button"
+                className={cx("seg-btn", viewMode === "list" && "seg-active")}
+                title="Компактный список"
+                aria-label="Компактный список"
+                onClick={() => setViewMode("list")}
+              >
+                <List size={13} />
+              </button>
+            </div>
+          </div>
+        </div>
 
         {loading ? (
-          <p className="muted">Загрузка профилей…</p>
+          <p className="muted">Загрузка серверов…</p>
+        ) : (profiles?.nodes.length ?? 0) === 0 ? (
+          <div className="empty-servers">
+            <p className="muted">Пока нет ни одного VPN-сервера.</p>
+            <Button variant="primary" icon={Plus} onClick={() => setDrawerOpen(true)}>
+              Добавить подписку или ключи
+            </Button>
+          </div>
         ) : nodes.length === 0 ? (
-          <p className="muted">
-            Пока нет узлов. Нажми «Импорт из v2RayTun», добавь ссылку подписки или вставь ключи выше.
-          </p>
+          <p className="muted">По фильтру ничего не найдено. Сбрось поиск или выбери «Все серверы».</p>
         ) : (
-          <div className="nodes-table-wrap">
-            <table className="rules-table nodes-table">
-              <thead>
-                <tr>
-                  <th>Узел</th>
-                  <th style={{ width: 96 }}>Протокол</th>
-                  <th style={{ width: 170 }}>Сервер</th>
-                  <th style={{ width: 84 }}>Пинг</th>
-                  <th style={{ width: 210 }}>Действия</th>
-                </tr>
-              </thead>
-              <tbody>
-                {nodes.map((node) => {
-                  const active = profiles?.active_node_id === node.id;
-                  const delay = delays[node.id];
-                  return (
-                    <tr key={node.id} className={cx(active && "row-changed")}>
-                      <td>
-                        <div className="cell-target-inner">
-                          <Globe size={14} aria-hidden />
-                          <span className="cell-text" title={node.name}>
-                            {node.name}
-                          </span>
-                          {active && <span className="row-tag">Активен</span>}
-                        </div>
-                      </td>
-                      <td>
-                        <span className="chip mono">{node.protocol}</span>
-                      </td>
-                      <td className="mono muted cell-text" title={node.server_hint}>
+          <div className={cx("server-grid", viewMode === "list" && "server-list")}>
+            {sourceFilter === "all" && !query.trim() && protocolFilter === "all" && (
+              <div
+                role="button"
+                tabIndex={0}
+                className={cx("server-card server-card-auto", isAutoActive && "server-card-active")}
+                onClick={() => void selectNode(AUTO_NODE_ID)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    void selectNode(AUTO_NODE_ID);
+                  }
+                }}
+              >
+                <div className="server-card-head">
+                  <span className="server-flag">
+                    <Zap size={15} />
+                  </span>
+                  <div className="server-card-title">
+                    <strong>AUTO — Автовыбор</strong>
+                    <span className="muted server-card-host">Быстрейший доступный узел</span>
+                  </div>
+                  {isAutoActive && (
+                    <span className="active-check" title="Активен">
+                      <Check size={13} />
+                    </span>
+                  )}
+                </div>
+                <div className="server-card-foot">
+                  <span className="proto-tag mono">URL-TEST</span>
+                  <span className="muted server-ping-text">авто каждые 5 мин</span>
+                </div>
+              </div>
+            )}
+
+            {nodes.map((node) => {
+              const active = profiles?.active_node_id === node.id;
+              const delay = delays[node.id];
+              const parsed = splitFlagAndName(node.name);
+              const busy = selectingNode === node.id;
+
+              return (
+                <div
+                  key={node.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={active}
+                  className={cx("server-card", active && "server-card-active", busy && "server-card-busy")}
+                  onClick={() => void selectNode(node.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void selectNode(node.id);
+                    }
+                  }}
+                >
+                  <div className="server-card-head">
+                    <span className="server-flag">{parsed.flag ?? <Globe size={15} />}</span>
+                    <div className="server-card-title">
+                      <strong className="cell-text" title={node.name}>
+                        {parsed.label}
+                      </strong>
+                      <span className="muted server-card-host mono cell-text" title={node.server_hint}>
                         {node.server_hint}
-                      </td>
-                      <td className="mono">
-                        {delay === "loading" ? (
-                          "…"
-                        ) : delay === "err" ? (
-                          <span className="route-reject">таймаут</span>
-                        ) : typeof delay === "number" ? (
-                          <span className={delay < 150 ? "core-note-good" : ""}>{delay} ms</span>
-                        ) : (
-                          <span className="muted">—</span>
-                        )}
-                      </td>
-                      <td>
-                        <div className="node-row-actions">
-                          <Button
-                            size="sm"
-                            variant={active ? "ghost" : "primary"}
-                            icon={Check}
-                            busy={selectingNode === node.id}
-                            disabled={active}
-                            onClick={() => void selectNode(node.id)}
-                          >
-                            {active ? "Выбран" : "Выбрать"}
-                          </Button>
-                          {core?.running && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              icon={Gauge}
-                              title="Замерить задержку"
-                              onClick={() => void pingNode(node.id)}
-                            />
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            icon={Trash2}
-                            title="Удалить узел"
-                            onClick={() => void removeNode(node.id)}
-                          />
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </span>
+                    </div>
+                    {active && (
+                      <span className="active-check" title="Активный сервер">
+                        <Check size={13} />
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="server-card-foot">
+                    <span className="proto-tag mono">{protocolBadge(node.protocol)}</span>
+                    <span className={cx("server-ping-pill mono num", delayTone(delay))}>
+                      {delay === "loading"
+                        ? "…"
+                        : delay === "err"
+                          ? "таймаут"
+                          : typeof delay === "number"
+                            ? `${delay} ms`
+                            : "—"}
+                    </span>
+                    <div
+                      className="server-card-hover-actions"
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
+                    >
+                      {core?.running && (
+                        <button
+                          type="button"
+                          className="icon-mini"
+                          title="Замерить пинг"
+                          aria-label={`Замерить пинг ${node.name}`}
+                          onClick={() => void pingNode(node.id)}
+                        >
+                          <Gauge size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-mini icon-mini-danger"
+                        title="Удалить узел"
+                        aria-label={`Удалить ${node.name}`}
+                        onClick={() => void removeNode(node.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>

@@ -3,17 +3,18 @@
 
 use crate::{
     http,
-    profiles::{self, ProfilesStore},
-    rules::DIRECT_DEFAULT,
+    profiles::{self, ProfilesStore, AUTO_NODE_ID},
+    rules::{self, DIRECT_DEFAULT},
     settings::{
         atomic_write, core_exe_path, load_settings, lock_config, managed_core_default_path,
-        storage, CoreLogLevel, CoreMode, DnsMode, Settings,
+        storage, CoreLogLevel, CoreMode, DnsMode, Settings, TunStack,
     },
     Result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -44,6 +45,18 @@ pub(crate) struct ManagedCoreStatus {
     pub core_path: String,
     pub node_count: usize,
     pub last_error: Option<String>,
+    pub installed_for_all_users: bool,
+    pub tun_stack: TunStack,
+    pub route_exclude_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MixinImportReport {
+    pub source_path: String,
+    pub added_rules: usize,
+    pub route_exclude_count: usize,
+    pub added_nodes: usize,
+    pub tun_stack: TunStack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,18 +209,25 @@ pub(crate) fn build_config_yaml(
     let mut nodes = store.nodes.clone();
     profiles::deduplicate_names(&mut nodes);
 
-    // Put active node first in PROXY selector so Mihomo starts on it immediately
-    let active_name = store
-        .active_node_id
-        .as_ref()
-        .and_then(|id| nodes.iter().find(|n| &n.id == id))
-        .or_else(|| nodes.first())
-        .map(|n| n.name.clone())
-        .ok_or("Не выбран активный VPN-узел.")?;
+    // Put active node (or AUTO) first in PROXY selector so Mihomo starts on it immediately
+    let auto_selected = store.active_node_id.as_deref() == Some(AUTO_NODE_ID);
+    let active_name = if auto_selected {
+        "AUTO".to_owned()
+    } else {
+        store
+            .active_node_id
+            .as_ref()
+            .and_then(|id| nodes.iter().find(|n| &n.id == id))
+            .or_else(|| nodes.first())
+            .map(|n| n.name.clone())
+            .ok_or("Не выбран активный VPN-узел.")?
+    };
 
     let mut ordered_names: Vec<String> = Vec::with_capacity(nodes.len() + 2);
     ordered_names.push(active_name.clone());
-    ordered_names.push("AUTO".into());
+    if !auto_selected {
+        ordered_names.push("AUTO".into());
+    }
     for node in &nodes {
         if node.name != active_name {
             ordered_names.push(node.name.clone());
@@ -218,11 +238,25 @@ pub(crate) fn build_config_yaml(
     let all_node_names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
     let proxies_json: Vec<Value> = nodes.iter().map(|n| n.proxy.clone()).collect();
 
-    let vpn_only = user_rules.last().is_some_and(|r| r == DIRECT_DEFAULT);
+    let vpn_only = user_rules
+        .last()
+        .is_some_and(|r| r.trim() == DIRECT_DEFAULT);
     let mut final_rules: Vec<String> = Vec::new();
+    let mut seen_rules: HashSet<String> = HashSet::new();
+    let mut push_unique = |rule: &str| {
+        let trimmed = rule.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen_rules.insert(key) {
+            final_rules.push(trimmed.to_owned());
+        }
+    };
+
     for rule in user_rules {
-        if rule != DIRECT_DEFAULT {
-            final_rules.push(rule.clone());
+        if rule.trim() != DIRECT_DEFAULT {
+            push_unique(rule);
         }
     }
 
@@ -233,11 +267,12 @@ pub(crate) fn build_config_yaml(
             "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
             "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
             "IP-CIDR,26.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
             "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
             "DOMAIN-SUFFIX,local,DIRECT",
             "DOMAIN-SUFFIX,lan,DIRECT",
         ] {
-            final_rules.push(r.into());
+            push_unique(r);
         }
     }
 
@@ -258,7 +293,7 @@ pub(crate) fn build_config_yaml(
             "DOMAIN-SUFFIX,sberbank.com,DIRECT",
             "DOMAIN-SUFFIX,avito.st,DIRECT",
         ] {
-            final_rules.push(r.into());
+            push_unique(r);
         }
     }
 
@@ -312,6 +347,41 @@ pub(crate) fn build_config_yaml(
         }),
     };
 
+    let route_exclude: Vec<String> = if !settings.route_exclude_addresses.is_empty() {
+        settings
+            .route_exclude_addresses
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else if settings.bypass_lan_direct {
+        vec![
+            "127.0.0.0/8".into(),
+            "::1/128".into(),
+            "10.0.0.0/8".into(),
+            "26.0.0.0/8".into(),
+            "100.64.0.0/10".into(),
+            "169.254.0.0/16".into(),
+            "172.16.0.0/12".into(),
+            "192.168.0.0/16".into(),
+        ]
+    } else {
+        Vec::new()
+    };
+
+    let mut tun_obj = serde_json::Map::new();
+    tun_obj.insert("enable".into(), json!(true));
+    tun_obj.insert("stack".into(), json!(settings.tun_stack.as_mihomo_str()));
+    tun_obj.insert("device".into(), json!(settings.adapter));
+    tun_obj.insert("dns-hijack".into(), json!(["any:53", "tcp://any:53"]));
+    tun_obj.insert("auto-route".into(), json!(true));
+    tun_obj.insert("auto-detect-interface".into(), json!(true));
+    tun_obj.insert("strict-route".into(), json!(true));
+    if !route_exclude.is_empty() {
+        tun_obj.insert("route-exclude-address".into(), json!(route_exclude));
+    }
+
     let config = json!({
         "mixed-port": settings.proxy_port,
         "allow-lan": false,
@@ -327,15 +397,7 @@ pub(crate) fn build_config_yaml(
             "store-selected": false,
             "store-fake-ip": false
         },
-        "tun": {
-            "enable": true,
-            "stack": "mixed",
-            "device": settings.adapter,
-            "dns-hijack": ["any:53", "tcp://any:53"],
-            "auto-route": true,
-            "auto-detect-interface": true,
-            "strict-route": true
-        },
+        "tun": Value::Object(tun_obj),
         "dns": dns,
         "proxies": proxies_json,
         "proxy-groups": [
@@ -530,6 +592,11 @@ pub(crate) fn status() -> Result<ManagedCoreStatus> {
         None
     };
 
+    #[cfg(windows)]
+    let installed_for_all_users = crate::windows::is_installed_for_all_users();
+    #[cfg(not(windows))]
+    let installed_for_all_users = true;
+
     Ok(ManagedCoreStatus {
         running,
         version,
@@ -541,6 +608,162 @@ pub(crate) fn status() -> Result<ManagedCoreStatus> {
         core_path: core_path_str,
         node_count: store.nodes.len(),
         last_error,
+        installed_for_all_users,
+        tun_stack: settings.tun_stack,
+        route_exclude_count: settings.route_exclude_addresses.len(),
+    })
+}
+
+/// Find an existing `v2rayN` `Mixin.yaml` on disk.
+pub(crate) fn find_v2rayn_mixin(path_override: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = path_override.filter(|s| !s.trim().is_empty()) {
+        let p = PathBuf::from(raw.trim());
+        return p.is_file().then_some(p);
+    }
+    let mut candidates = Vec::new();
+    if let Ok(settings) = load_settings() {
+        if !settings.client_path.trim().is_empty() {
+            if let Some(dir) = Path::new(settings.client_path.trim()).parent() {
+                candidates.push(dir.join("guiConfigs").join("Mixin.yaml"));
+            }
+        }
+    }
+    candidates.push(PathBuf::from(
+        r"C:\Secret\Apps\Network\v2rayN\guiConfigs\Mixin.yaml",
+    ));
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local)
+                .join("Programs")
+                .join("v2rayN")
+                .join("guiConfigs")
+                .join("Mixin.yaml"),
+        );
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Import `prepend-rules`, `tun.route-exclude-address`, `tun.stack`, and any
+/// custom YAML proxy profiles (e.g. `Server-4-Deadlock.yaml`) from `v2rayN`'s
+/// `guiConfigs/` directory into TunDeck's managed Mihomo configuration.
+pub(crate) fn import_v2rayn_mixin(path_override: Option<&str>) -> Result<MixinImportReport> {
+    let mixin_path = find_v2rayn_mixin(path_override)
+        .ok_or("Файл Mixin.yaml от v2rayN не найден. Укажи путь к Mixin.yaml вручную.")?;
+    let raw = fs::read(&mixin_path).map_err(|e| format!("Не удалось прочитать Mixin.yaml: {e}"))?;
+    let root = rules::parse_mixin(&raw)?;
+
+    let incoming_rules: Vec<String> = rules::read_rules(&root)?
+        .into_iter()
+        .map(|r| r.trim().to_owned())
+        .filter(|r| !r.is_empty())
+        .collect();
+
+    let mut incoming_excludes: Vec<String> = Vec::new();
+    let mut incoming_stack: Option<TunStack> = None;
+    if let Some(tun) = root.get("tun").and_then(serde_yaml::Value::as_mapping) {
+        if let Some(stack) = tun.get("stack").and_then(serde_yaml::Value::as_str) {
+            if stack.eq_ignore_ascii_case("gvisor") {
+                incoming_stack = Some(TunStack::Gvisor);
+            } else if stack.eq_ignore_ascii_case("mixed") {
+                incoming_stack = Some(TunStack::Mixed);
+            }
+        }
+        if let Some(seq) = tun
+            .get("route-exclude-address")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            let mut seen = HashSet::new();
+            for item in seq {
+                if let Some(cidr) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if seen.insert(cidr.to_ascii_lowercase()) {
+                        incoming_excludes.push(cidr.to_owned());
+                    }
+                }
+            }
+        }
+    }
+
+    // Merge rules into managed-rules.json (preserving MATCH,DIRECT at end if present)
+    let (added_rules, route_exclude_count, final_stack) = {
+        let _lock = lock_config()?;
+        let current = load_managed_rules()?;
+        let had_direct_default = current.last().is_some_and(|r| r.trim() == DIRECT_DEFAULT);
+        let mut merged: Vec<String> = current
+            .into_iter()
+            .filter(|r| r.trim() != DIRECT_DEFAULT)
+            .map(|r| r.trim().to_owned())
+            .collect();
+        let mut seen: HashSet<String> = merged.iter().map(|r| r.to_ascii_lowercase()).collect();
+        let mut added = 0usize;
+        for rule in incoming_rules {
+            if rule == DIRECT_DEFAULT {
+                continue;
+            }
+            let key = rule.to_ascii_lowercase();
+            if seen.insert(key) {
+                merged.push(rule);
+                added += 1;
+            }
+        }
+        if had_direct_default {
+            merged.push(DIRECT_DEFAULT.into());
+        }
+        save_managed_rules(&merged)?;
+
+        let mut settings = load_settings()?;
+        if !incoming_excludes.is_empty() {
+            settings.route_exclude_addresses = incoming_excludes;
+        }
+        if let Some(stack) = incoming_stack {
+            settings.tun_stack = stack;
+        }
+        let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+        atomic_write(&storage()?.join("settings.json"), &bytes)?;
+        (
+            added,
+            settings.route_exclude_addresses.len(),
+            settings.tun_stack,
+        )
+    };
+
+    // Also import any sibling custom Mihomo YAML configs (like Server-4-Deadlock.yaml)
+    let mut added_nodes = 0usize;
+    if let Some(gui_dir) = mixin_path.parent() {
+        if let Ok(entries) = fs::read_dir(gui_dir) {
+            let mut yaml_files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")
+                        })
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| !n.eq_ignore_ascii_case("Mixin.yaml"))
+                })
+                .collect();
+            yaml_files.sort();
+            for file in yaml_files {
+                if let Ok(text) = fs::read_to_string(&file) {
+                    if text.contains("proxies") {
+                        if let Ok((_, rep)) = profiles::import_text(&text) {
+                            added_nodes += rep.added_nodes;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = reload_runtime_config();
+
+    Ok(MixinImportReport {
+        source_path: mixin_path.to_string_lossy().into_owned(),
+        added_rules,
+        route_exclude_count,
+        added_nodes,
+        tun_stack: final_stack,
     })
 }
 
@@ -609,6 +832,17 @@ fn spawn_mihomo_direct() -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(err_file));
+    // Allow Mihomo SSH private-key paths inside %USERPROFILE%\.ssh
+    let mut safe_paths = vec![rt.clone()];
+    if let Some(profile) = env::var_os("USERPROFILE") {
+        let ssh_dir = PathBuf::from(profile).join(".ssh");
+        if ssh_dir.is_dir() {
+            safe_paths.push(ssh_dir);
+        }
+    }
+    if let Ok(joined) = env::join_paths(&safe_paths) {
+        cmd.env("SAFE_PATHS", joined);
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
 
@@ -773,5 +1007,47 @@ mod tests {
         let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
         let rules = parsed["rules"].as_sequence().unwrap();
         assert_eq!(rules.last().and_then(|v| v.as_str()), Some("MATCH,DIRECT"));
+    }
+
+    #[test]
+    fn builds_gvisor_with_route_exclude_auto_and_deduped_rules() {
+        let mut store = ProfilesStore {
+            nodes: parse_import_text(
+                "hy2://pass@hy.example.com:443?sni=hy.example.com#Fast",
+                "manual",
+            ),
+            ..ProfilesStore::default()
+        };
+        store.active_node_id = Some(AUTO_NODE_ID.into());
+        let settings = Settings {
+            core_mode: CoreMode::ManagedMihomo,
+            tun_stack: TunStack::Gvisor,
+            route_exclude_addresses: vec!["10.0.0.0/8".into(), "155.133.224.20/31".into()],
+            ..Settings::default()
+        };
+        let yaml = build_config_yaml(
+            &settings,
+            &store,
+            &[
+                "PROCESS-NAME,sunshine.exe,DIRECT\r".into(),
+                "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".into(),
+            ],
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["tun"]["stack"].as_str(), Some("gvisor"));
+        let excl = parsed["tun"]["route-exclude-address"]
+            .as_sequence()
+            .unwrap();
+        assert_eq!(excl.len(), 2);
+        let proxy_group = &parsed["proxy-groups"][0]["proxies"];
+        assert_eq!(proxy_group[0].as_str(), Some("AUTO"));
+        let rules = parsed["rules"].as_sequence().unwrap();
+        assert_eq!(rules[0].as_str(), Some("PROCESS-NAME,sunshine.exe,DIRECT"));
+        let cidr_count = rules
+            .iter()
+            .filter(|v| v.as_str() == Some("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
+            .count();
+        assert_eq!(cidr_count, 1);
     }
 }

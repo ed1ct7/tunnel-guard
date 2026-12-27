@@ -33,6 +33,23 @@ pub(crate) enum DnsMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
+pub(crate) enum TunStack {
+    #[default]
+    Mixed,
+    Gvisor,
+}
+
+impl TunStack {
+    pub(crate) fn as_mihomo_str(self) -> &'static str {
+        match self {
+            Self::Mixed => "mixed",
+            Self::Gvisor => "gvisor",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum CoreLogLevel {
     Silent,
     Error,
@@ -83,6 +100,10 @@ pub(crate) struct Settings {
     pub bypass_lan_direct: bool,
     #[serde(default)]
     pub log_level: CoreLogLevel,
+    #[serde(default)]
+    pub tun_stack: TunStack,
+    #[serde(default)]
+    pub route_exclude_addresses: Vec<String>,
 }
 
 impl Default for Settings {
@@ -99,6 +120,8 @@ impl Default for Settings {
             bypass_ru_direct: true,
             bypass_lan_direct: true,
             log_level: CoreLogLevel::default(),
+            tun_stack: TunStack::default(),
+            route_exclude_addresses: Vec::new(),
         }
     }
 }

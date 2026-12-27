@@ -69,6 +69,7 @@ pub(crate) fn run() {
             commands::managed_core_provision,
             commands::managed_core_start,
             commands::managed_core_stop,
+            commands::managed_core_import_mixin,
             commands::traffic_snapshot,
             commands::traffic_close_connection,
             commands::traffic_close_all,

@@ -1,4 +1,12 @@
-import type { CoreLogLevel, CoreMode, DnsMode, GuardState, ProtectionBackend, Settings } from "../api/types";
+import type {
+  CoreLogLevel,
+  CoreMode,
+  DnsMode,
+  GuardState,
+  ProtectionBackend,
+  Settings,
+  TunStack,
+} from "../api/types";
 
 export const defaultSettings: Settings = {
   client_path: "",
@@ -12,6 +20,13 @@ export const defaultSettings: Settings = {
   bypass_ru_direct: true,
   bypass_lan_direct: true,
   log_level: "warning",
+  tun_stack: "mixed",
+  route_exclude_addresses: [],
+};
+
+export const tunStackLabels: Record<TunStack, string> = {
+  mixed: "Mixed (быстрый, системный TCP + gVisor UDP)",
+  gvisor: "gVisor (как в Mixin.yaml — стабильнее для игр / Deadlock)",
 };
 
 export const logLevelLabels: Record<CoreLogLevel, string> = {
@@ -90,7 +105,10 @@ export function sameSettings(left: Settings, right: Settings) {
     left.dns_mode === right.dns_mode &&
     left.bypass_ru_direct === right.bypass_ru_direct &&
     left.bypass_lan_direct === right.bypass_lan_direct &&
-    left.log_level === right.log_level
+    left.log_level === right.log_level &&
+    left.tun_stack === right.tun_stack &&
+    left.route_exclude_addresses.length === right.route_exclude_addresses.length &&
+    left.route_exclude_addresses.every((item, i) => item === right.route_exclude_addresses[i])
   );
 }
 

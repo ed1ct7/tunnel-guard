@@ -3,7 +3,7 @@ use crate::{
     detect::{self, ClientDetection},
     diagnose::{self, Diagnosis},
     health::{self, HealthReport},
-    managed_core::{self, ManagedCoreStatus, ProvisionResult},
+    managed_core::{self, ManagedCoreStatus, MixinImportReport, ProvisionResult},
     monitor,
     profiles::{self, ImportReport, ProfilesView},
     rules::{self, ConfigSnapshot},
@@ -281,6 +281,11 @@ pub(crate) async fn managed_core_stop(app: AppHandle) -> Result<ManagedCoreStatu
     let res = blocking(move || managed_core::stop_core(parent)).await;
     monitor::request_refresh();
     res
+}
+
+#[tauri::command]
+pub(crate) async fn managed_core_import_mixin(path: Option<String>) -> Result<MixinImportReport> {
+    blocking(move || managed_core::import_v2rayn_mixin(path.as_deref())).await
 }
 
 #[tauri::command]

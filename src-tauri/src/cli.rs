@@ -107,6 +107,11 @@ enum CoreCommand {
     },
     /// Generate and write runtime/config.yaml for the managed core.
     BuildConfig,
+    /// Import prepend-rules, route-exclude-address, tun stack, and custom YAML profiles from v2rayN's Mixin.yaml.
+    ImportMixin {
+        #[arg(long)]
+        path: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -442,6 +447,9 @@ fn execute(command: Command) -> Result<Value> {
             CoreCommand::BuildConfig => {
                 let (path, _) = managed_core::write_runtime_config()?;
                 Ok(json!({ "config_path": path.to_string_lossy() }))
+            }
+            CoreCommand::ImportMixin { path } => {
+                Ok(json!({ "mixin_import": managed_core::import_v2rayn_mixin(path.as_deref())? }))
             }
         },
         Command::Profiles { command } => match command {

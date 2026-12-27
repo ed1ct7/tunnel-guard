@@ -94,12 +94,15 @@ pub(crate) struct NodeSummary {
     pub server_hint: String,
 }
 
+pub(crate) const AUTO_NODE_ID: &str = "__AUTO__";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProfilesView {
     pub subscriptions: Vec<SubscriptionSummary>,
     pub nodes: Vec<NodeSummary>,
     pub active_node_id: Option<String>,
     pub v2raytun_available: bool,
+    pub v2rayn_mixin_available: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +206,7 @@ pub(crate) fn to_view(store: &ProfilesStore) -> ProfilesView {
             .collect(),
         active_node_id: store.active_node_id.clone(),
         v2raytun_available: v2raytun_prefs_path().is_some(),
+        v2rayn_mixin_available: crate::managed_core::find_v2rayn_mixin(None).is_some(),
     }
 }
 
@@ -232,10 +236,9 @@ pub(crate) fn deduplicate_names(nodes: &mut [ProxyNode]) {
 }
 
 fn ensure_active(store: &mut ProfilesStore) {
-    let valid = store
-        .active_node_id
-        .as_ref()
-        .is_some_and(|id| store.nodes.iter().any(|n| &n.id == id));
+    let valid = store.active_node_id.as_ref().is_some_and(|id| {
+        (id == AUTO_NODE_ID && !store.nodes.is_empty()) || store.nodes.iter().any(|n| &n.id == id)
+    });
     if !valid {
         store.active_node_id = store.nodes.first().map(|n| n.id.clone());
     }
@@ -1499,6 +1502,14 @@ pub(crate) fn delete_node(node_id: &str) -> Result<ProfilesView> {
 pub(crate) fn select_node(node_id: &str) -> Result<(ProfilesView, String)> {
     let _lock = lock_config()?;
     let mut store = load_store()?;
+    if node_id == AUTO_NODE_ID {
+        if store.nodes.is_empty() {
+            return Err("Нет доступных узлов для режима AUTO.".into());
+        }
+        store.active_node_id = Some(AUTO_NODE_ID.to_owned());
+        save_store(&store)?;
+        return Ok((to_view(&store), "AUTO".to_owned()));
+    }
     let name = store
         .nodes
         .iter()

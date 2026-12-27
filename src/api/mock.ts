@@ -682,20 +682,39 @@ export class MockBackend {
         })),
         active_node_id: "n-0",
         v2raytun_available: true,
+        v2rayn_mixin_available: true,
       }),
     profiles_import_text: () =>
       Promise.resolve([
-        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        {
+          subscriptions: [],
+          nodes: [],
+          active_node_id: null,
+          v2raytun_available: false,
+          v2rayn_mixin_available: false,
+        },
         { added_nodes: 1, added_subscriptions: 0, skipped: 0, note: null },
       ]),
     profiles_add_subscription: () =>
       Promise.resolve([
-        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        {
+          subscriptions: [],
+          nodes: [],
+          active_node_id: null,
+          v2raytun_available: false,
+          v2rayn_mixin_available: false,
+        },
         { added_nodes: 3, added_subscriptions: 1, skipped: 0, note: null },
       ]),
     profiles_refresh_subscription: () =>
       Promise.resolve([
-        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        {
+          subscriptions: [],
+          nodes: [],
+          active_node_id: null,
+          v2raytun_available: false,
+          v2rayn_mixin_available: false,
+        },
         { added_nodes: 3, added_subscriptions: 0, skipped: 0, note: null },
       ]),
     profiles_delete_subscription: () =>
@@ -704,6 +723,7 @@ export class MockBackend {
         nodes: [],
         active_node_id: null,
         v2raytun_available: false,
+        v2rayn_mixin_available: false,
       }),
     profiles_delete_node: () =>
       Promise.resolve({
@@ -711,6 +731,7 @@ export class MockBackend {
         nodes: [],
         active_node_id: null,
         v2raytun_available: false,
+        v2rayn_mixin_available: false,
       }),
     profiles_select_node: (args) => {
       const id = (args as { id: string }).id;
@@ -725,11 +746,18 @@ export class MockBackend {
         })),
         active_node_id: id,
         v2raytun_available: false,
+        v2rayn_mixin_available: false,
       });
     },
     profiles_import_v2raytun: () =>
       Promise.resolve([
-        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: true },
+        {
+          subscriptions: [],
+          nodes: [],
+          active_node_id: null,
+          v2raytun_available: true,
+          v2rayn_mixin_available: true,
+        },
         { added_nodes: 5, added_subscriptions: 1, skipped: 1, note: null },
       ]),
     profiles_ping_node: () => Promise.resolve(48),
@@ -745,6 +773,9 @@ export class MockBackend {
         core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
+        installed_for_all_users: true,
+        tun_stack: this.world.settings.tun_stack,
+        route_exclude_count: this.world.settings.route_exclude_addresses.length,
       }),
     managed_core_provision: () =>
       Promise.resolve({
@@ -765,6 +796,9 @@ export class MockBackend {
         core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
+        installed_for_all_users: true,
+        tun_stack: this.world.settings.tun_stack,
+        route_exclude_count: this.world.settings.route_exclude_addresses.length,
       });
     },
     managed_core_stop: () => {
@@ -780,8 +814,19 @@ export class MockBackend {
         core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
+        installed_for_all_users: true,
+        tun_stack: this.world.settings.tun_stack,
+        route_exclude_count: this.world.settings.route_exclude_addresses.length,
       });
     },
+    managed_core_import_mixin: () =>
+      Promise.resolve({
+        source_path: "C:\\Secret\\Apps\\Network\\v2rayN\\guiConfigs\\Mixin.yaml",
+        added_rules: 23,
+        route_exclude_count: 147,
+        added_nodes: 2,
+        tun_stack: "gvisor",
+      }),
     traffic_snapshot: () =>
       Promise.resolve({
         controller_reachable: this.world.coreRunning,

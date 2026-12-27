@@ -8,6 +8,7 @@ export type ProtectionBackend = "group_policy" | "wfp";
 export type CoreMode = "external_v2rayn" | "managed_mihomo";
 export type DnsMode = "clean_doh" | "system";
 export type CoreLogLevel = "silent" | "error" | "warning" | "info" | "debug";
+export type TunStack = "mixed" | "gvisor";
 
 /** Why an active guard may not hold as expected; absent when there is none. */
 export type StatusWarning = "core_routing" | "foreign_hard_permit" | "outdated_policy";
@@ -33,6 +34,8 @@ export type Settings = {
   bypass_ru_direct: boolean;
   bypass_lan_direct: boolean;
   log_level: CoreLogLevel;
+  tun_stack: TunStack;
+  route_exclude_addresses: string[];
 };
 
 export type SubscriptionSummary = {
@@ -58,6 +61,7 @@ export type ProfilesView = {
   nodes: NodeSummary[];
   active_node_id: string | null;
   v2raytun_available: boolean;
+  v2rayn_mixin_available: boolean;
 };
 
 export type ImportReport = {
@@ -78,6 +82,17 @@ export type ManagedCoreStatus = {
   core_path: string;
   node_count: number;
   last_error: string | null;
+  installed_for_all_users: boolean;
+  tun_stack: TunStack;
+  route_exclude_count: number;
+};
+
+export type MixinImportReport = {
+  source_path: string;
+  added_rules: number;
+  route_exclude_count: number;
+  added_nodes: number;
+  tun_stack: TunStack;
 };
 
 export type ProvisionResult = {
@@ -329,6 +344,7 @@ export type CommandMap = {
   managed_core_provision: { args: { sourcePath: string | null }; result: ProvisionResult };
   managed_core_start: { args: undefined; result: ManagedCoreStatus };
   managed_core_stop: { args: undefined; result: ManagedCoreStatus };
+  managed_core_import_mixin: { args: { path: string | null }; result: MixinImportReport };
   traffic_snapshot: { args: undefined; result: TrafficSnapshot };
   traffic_close_connection: { args: { id: string }; result: null };
   traffic_close_all: { args: undefined; result: null };

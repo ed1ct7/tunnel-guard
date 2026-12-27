@@ -149,6 +149,7 @@ export const api = {
   managedCoreProvision: (sourcePath: string | null = null) => call("managed_core_provision", { sourcePath }),
   managedCoreStart: () => call("managed_core_start"),
   managedCoreStop: () => call("managed_core_stop"),
+  managedCoreImportMixin: (path: string | null = null) => call("managed_core_import_mixin", { path }),
   trafficSnapshot: () => call("traffic_snapshot"),
   trafficCloseConnection: (id: string) => call("traffic_close_connection", { id }),
   trafficCloseAll: () => call("traffic_close_all"),

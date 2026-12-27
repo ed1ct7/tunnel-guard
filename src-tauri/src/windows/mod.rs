@@ -546,6 +546,15 @@ pub(crate) fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
+pub(crate) fn is_installed_for_all_users() -> bool {
+    if cfg!(debug_assertions) {
+        return true;
+    }
+    env::current_exe()
+        .map(|exe| system::installed_for_all_users(&exe))
+        .unwrap_or(false)
+}
+
 pub(crate) fn elevate_core_worker(parent: isize, action: &str) -> Result<()> {
     let parameters = format!("--core-worker {action}");
     let code = elevated_result(parent, &parameters, |process| unsafe {
