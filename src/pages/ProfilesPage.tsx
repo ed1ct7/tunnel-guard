@@ -77,7 +77,12 @@ function formatUpdated(ms: number): string {
   return new Date(ms).toLocaleDateString("ru-RU", { day: "2-digit", month: "short" });
 }
 
+let cachedDelays: Record<string, DelayState> = {};
+let cachedSortByPing = false;
+let cachedOnlyAlive = false;
+
 function delayTone(delay: DelayState | undefined): string {
+  if (delay === "err") return "ping-slow";
   if (typeof delay !== "number") return "";
   if (delay < 110) return "ping-fast";
   if (delay < 240) return "ping-mid";
@@ -112,13 +117,16 @@ export function ProfilesPage() {
   const [query, setQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [protocolFilter, setProtocolFilter] = useState<string>("all");
-  const [sortByPing, setSortByPing] = useState(false);
+  const [sortByPing, setSortByPing] = useState(cachedSortByPing);
+  const [onlyAlive, setOnlyAlive] = useState(cachedOnlyAlive);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
-  const [delays, setDelays] = useState<Record<string, DelayState>>({});
-  const [pingingAll, setPingingAll] = useState(false);
+  const [delays, setDelays] = useState<Record<string, DelayState>>(() => ({ ...cachedDelays }));
+  const [pingProgress, setPingProgress] = useState<{ done: number; total: number } | null>(null);
   const [refreshingSub, setRefreshingSub] = useState<string | null>(null);
   const [selectingNode, setSelectingNode] = useState<string | null>(null);
+
+  const pingingAll = pingProgress !== null;
 
   const loadAll = useCallback(async () => {
     try {
@@ -314,6 +322,11 @@ export function ProfilesPage() {
     }
   }
 
+  function updateDelay(id: string, value: DelayState) {
+    cachedDelays = { ...cachedDelays, [id]: value };
+    setDelays((prev) => ({ ...prev, [id]: value }));
+  }
+
   async function selectNode(id: string) {
     if (profiles?.active_node_id === id) return;
     setSelectingNode(id);
@@ -329,6 +342,9 @@ export function ProfilesPage() {
             ? "Включён автовыбор быстрейшего сервера (AUTO)."
             : "Активный сервер переключён.",
       });
+      if (st.running && id !== AUTO_NODE_ID) {
+        void pingNode(id);
+      }
     } catch (reason) {
       toasts.push({ tone: "error", text: errorText(reason) });
     } finally {
@@ -346,12 +362,12 @@ export function ProfilesPage() {
   }
 
   async function pingNode(id: string) {
-    setDelays((prev) => ({ ...prev, [id]: "loading" }));
+    updateDelay(id, "loading");
     try {
       const ms = await api.profilesPingNode(id);
-      setDelays((prev) => ({ ...prev, [id]: ms }));
+      updateDelay(id, ms);
     } catch {
-      setDelays((prev) => ({ ...prev, [id]: "err" }));
+      updateDelay(id, "err");
     }
   }
 
@@ -368,12 +384,24 @@ export function ProfilesPage() {
     return Array.from(set).sort();
   }, [profiles]);
 
+  const pingStats = useMemo(() => {
+    let alive = 0;
+    let dead = 0;
+    for (const n of profiles?.nodes ?? []) {
+      const d = delays[n.id];
+      if (typeof d === "number") alive += 1;
+      else if (d === "err") dead += 1;
+    }
+    return { alive, dead, tested: alive + dead };
+  }, [profiles, delays]);
+
   const nodes = useMemo(() => {
     const list = profiles?.nodes ?? [];
     const q = query.trim().toLowerCase();
     const filtered = list.filter((n) => {
       if (sourceFilter !== "all" && n.source_id !== sourceFilter) return false;
       if (protocolFilter !== "all" && n.protocol.toLowerCase() !== protocolFilter) return false;
+      if (onlyAlive && typeof delays[n.id] !== "number") return false;
       return (
         !q ||
         n.name.toLowerCase().includes(q) ||
@@ -389,21 +417,33 @@ export function ProfilesPage() {
       const vb = typeof db === "number" ? db : db === "err" ? 99999 : 50000;
       return va - vb;
     });
-  }, [profiles, query, sourceFilter, protocolFilter, sortByPing, delays]);
+  }, [profiles, query, sourceFilter, protocolFilter, onlyAlive, sortByPing, delays]);
 
   async function pingVisibleNodes() {
-    if (!core?.running || nodes.length === 0 || pingingAll) return;
-    setPingingAll(true);
-    const targets = nodes.slice(0, 40);
-    const batchSize = 5;
+    const targets = (profiles?.nodes ?? []).filter((n) => {
+      if (sourceFilter !== "all" && n.source_id !== sourceFilter) return false;
+      if (protocolFilter !== "all" && n.protocol.toLowerCase() !== protocolFilter) return false;
+      return true;
+    });
+    if (!core?.running || targets.length === 0 || pingingAll) return;
+    cachedSortByPing = true;
+    setSortByPing(true);
+    setPingProgress({ done: 0, total: targets.length });
+    const batchSize = 12;
+    let done = 0;
     try {
       for (let i = 0; i < targets.length; i += batchSize) {
         const batch = targets.slice(i, i + batchSize);
-        await Promise.all(batch.map((n) => pingNode(n.id)));
+        await Promise.all(
+          batch.map(async (n) => {
+            await pingNode(n.id);
+            done += 1;
+            setPingProgress({ done, total: targets.length });
+          }),
+        );
       }
-      setSortByPing(true);
     } finally {
-      setPingingAll(false);
+      setPingProgress(null);
     }
   }
 
@@ -894,21 +934,39 @@ export function ProfilesPage() {
           </div>
 
           <div className="servers-toolbar-right">
-            {core?.running && nodes.length > 0 && (
+            {core?.running && (profiles?.nodes.length ?? 0) > 0 && (
               <Button
                 size="sm"
-                variant="ghost"
+                variant="primary"
                 icon={Gauge}
                 busy={pingingAll}
                 onClick={() => void pingVisibleNodes()}
               >
-                {pingingAll ? "Замеряю…" : "Пинг всех"}
+                {pingProgress ? `Пинг ${pingProgress.done}/${pingProgress.total}…` : "Пинг всех"}
               </Button>
+            )}
+            {pingStats.tested > 0 && (
+              <button
+                type="button"
+                className={cx("proto-pill", onlyAlive && "proto-pill-active")}
+                onClick={() => {
+                  const next = !onlyAlive;
+                  cachedOnlyAlive = next;
+                  setOnlyAlive(next);
+                }}
+                title={`Работают: ${pingStats.alive}, таймаут: ${pingStats.dead}`}
+              >
+                Рабочие ({pingStats.alive}/{pingStats.tested})
+              </button>
             )}
             <button
               type="button"
               className={cx("proto-pill", sortByPing && "proto-pill-active")}
-              onClick={() => setSortByPing((v) => !v)}
+              onClick={() => {
+                const next = !sortByPing;
+                cachedSortByPing = next;
+                setSortByPing(next);
+              }}
               title="Сортировать по задержке"
             >
               По пингу
