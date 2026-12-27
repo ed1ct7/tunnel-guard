@@ -398,18 +398,17 @@ try {
     $env:TUNNEL_GUARD_WFP_ADAPTER = $tunnel
     $env:TUNNEL_GUARD_WFP_CORE_PID = [string] $corePid
     $stage = 'VERIFY'
-    $probe = '9.9.9.9'
-    $normalRoute = Find-NetRoute -RemoteIPAddress $probe | Where-Object DestinationPrefix | Select-Object -Last 1
-    if ($normalRoute.InterfaceAlias -ne $tunnel) { throw 'Normal traffic does not select the TUN adapter.' }
     $gateway = Find-PhysicalGateway 'IPv4' $tunnel
     if (-not $gateway) { throw 'No physical IPv4 route was found for the fail-closed test.' }
-    $probes = @([pscustomobject] @{address=$probe;prefix="$probe/32";gateway=$gateway})
-    if ($wfp) {
-        $gateway6 = Find-PhysicalGateway 'IPv6' $tunnel
-        if ($gateway6) {
-            $probes += [pscustomobject] @{address='2620:fe::fe';prefix='2620:fe::fe/128';gateway=$gateway6}
-        }
+    $probeCandidates = @('9.9.9.9', '8.8.8.8', '1.1.1.1', '77.88.8.8')
+    $normalRoute = $null
+    foreach ($cand in $probeCandidates) {
+        $r = Find-NetRoute -RemoteIPAddress $cand -ErrorAction SilentlyContinue | Where-Object DestinationPrefix | Select-Object -Last 1
+        if ($r -and $r.InterfaceAlias -eq $tunnel) { $normalRoute = $r; break }
     }
+    if (-not $normalRoute) { throw 'Normal traffic does not select the TUN adapter.' }
+    $probes = @()
+    $gateway6 = if ($wfp) { Find-PhysicalGateway 'IPv6' $tunnel } else { $null }
 
     $proxy = "http://127.0.0.1:$port"
     Set-GuardProgress 'egress'
@@ -423,14 +422,35 @@ try {
     $started = $false
     $upgraded = $false
     try {
-        foreach ($route in $probes) {
-            if (Get-NetRoute -DestinationPrefix $route.prefix -ErrorAction SilentlyContinue) {
-                throw 'The verification address already has a host route.'
+        # Pick the first external IPv4 host reachable directly before enabling protection.
+        $chosen4 = $null
+        foreach ($cand in $probeCandidates) {
+            $prefix = "$cand/32"
+            if (Get-NetRoute -DestinationPrefix $prefix -ErrorAction SilentlyContinue) { continue }
+            $added = New-NetRoute -DestinationPrefix $prefix -InterfaceIndex $gateway.InterfaceIndex `
+                -NextHop $gateway.NextHop -PolicyStore ActiveStore
+            if ($upgrade -or (Test-Tcp $cand)) {
+                $hostRoutes += $added
+                $chosen4 = [pscustomobject] @{address=$cand;prefix=$prefix;gateway=$gateway}
+                break
             }
-            $hostRoutes += New-NetRoute -DestinationPrefix $route.prefix -InterfaceIndex $route.gateway.InterfaceIndex `
-                -NextHop $route.gateway.NextHop -PolicyStore ActiveStore
-            if (-not $upgrade -and -not (Test-Tcp $route.address)) {
-                throw 'A direct verification endpoint is unavailable before applying protection.'
+            $added | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+        }
+        if (-not $chosen4) {
+            throw 'No direct IPv4 verification endpoint (9.9.9.9/8.8.8.8/1.1.1.1/77.88.8.8:443) was reachable before applying protection.'
+        }
+        $probes += $chosen4
+        if ($gateway6) {
+            $prefix6 = '2620:fe::fe/128'
+            if (-not (Get-NetRoute -DestinationPrefix $prefix6 -ErrorAction SilentlyContinue)) {
+                $added6 = New-NetRoute -DestinationPrefix $prefix6 -InterfaceIndex $gateway6.InterfaceIndex `
+                    -NextHop $gateway6.NextHop -PolicyStore ActiveStore
+                if ($upgrade -or (Test-Tcp '2620:fe::fe')) {
+                    $hostRoutes += $added6
+                    $probes += [pscustomobject] @{address='2620:fe::fe';prefix=$prefix6;gateway=$gateway6}
+                } else {
+                    $added6 | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+                }
             }
         }
         if ($wfp) {
@@ -460,9 +480,18 @@ try {
         }
         Set-GuardProgress 'verify'
         $stage = 'VERIFY'
-        if ((Get-ProbeIP $egress.url) -ne $egress.ip) { throw 'VPN connectivity was lost after applying protection.' }
+        $afterIp = $null
+        for ($attempt = 0; $attempt -lt 2; $attempt++) {
+            try {
+                $afterIp = Get-ProbeIP $egress.url
+                if ($afterIp -eq $egress.ip) { break }
+            } catch {
+                if ($attempt -eq 0) { Start-Sleep -Milliseconds 400 }
+            }
+        }
+        if ($afterIp -ne $egress.ip) { throw "VPN connectivity check failed after applying protection (expected $($egress.ip), got '$afterIp')." }
         foreach ($route in $probes) {
-            if (Test-Tcp $route.address) { throw 'A direct verification route was still reachable.' }
+            if (Test-Tcp $route.address) { throw "Direct verification route $($route.address):443 was still reachable after applying protection." }
         }
         if ($wfp) {
             $stage = 'WFP'
