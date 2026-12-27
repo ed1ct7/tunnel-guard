@@ -9,12 +9,16 @@ export type CoreMode = "external_v2rayn" | "managed_mihomo";
 export type DnsMode = "clean_doh" | "system";
 export type CoreLogLevel = "silent" | "error" | "warning" | "info" | "debug";
 
+/** Why an active guard may not hold as expected; absent when there is none. */
+export type StatusWarning = "core_routing" | "foreign_hard_permit" | "outdated_policy";
+
 export type Status = {
   state: GuardState;
   adapter_up: boolean;
   active_backend?: ProtectionBackend;
   /** Unix time in ms of the read that produced this status. */
   checked_at: number;
+  warnings?: StatusWarning[];
 };
 
 export type Settings = {

@@ -1,11 +1,16 @@
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('Status','Rules','Targets','Diagnose','Preflight','Enable','Disable','CleanLegacy','WfpEnable','WfpDisable')]
+    [ValidateSet('Status','Rules','Targets','Diagnose','Preflight','Enable','Disable','CleanLegacy','WfpEnable','WfpUpgrade','WfpDisable')]
     [string] $Action,
     [string] $SettingsPath,
+    # %ProgramData%\TunnelGuard: only Administrators and SYSTEM write here.
+    [string] $StatePath,
     [string] $ProgressPath
 )
 
+# The script runs elevated: load modules only from the Windows directory,
+# never from a module path the unelevated user can write to.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $store = 'localhost'
@@ -13,10 +18,14 @@ $owned = @('TunnelGuard-Tunnel','TunnelGuard-Mihomo','TunnelGuard-Dhcp')
 $legacy = @('Server4KillSwitch-Tunnel','Server4KillSwitch-Mihomo','Server4KillSwitch-Steam',
     'Server4KillSwitch-SteamService','Server4KillSwitch-SteamWebHelper','Server4KillSwitch-Deadlock',
     'Server4KillSwitch-Dhcp4')
-$backup = Join-Path (Split-Path -Parent $SettingsPath) 'original-policy.xml'
-$curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+$backup = Join-Path $StatePath 'original-policy.xml'
+# Versions up to 0.6.0-preview.4 kept the backup in the user's folder, where
+# any unelevated program can edit it. It is only read, validated and never
+# deleted from the elevated side.
+$legacyBackup = Join-Path (Split-Path -Parent $SettingsPath) 'original-policy.xml'
+$curl = Join-Path ([Environment]::SystemDirectory) 'curl.exe'
 
-$progressAction = @{Enable='enable';Disable='disable';CleanLegacy='clean_legacy';WfpEnable='enable';WfpDisable='disable'}[$Action]
+$progressAction = @{Enable='enable';Disable='disable';CleanLegacy='clean_legacy';WfpEnable='enable';WfpUpgrade='enable';WfpDisable='disable'}[$Action]
 
 # Reports a stage to the panel. Best effort: any failure is swallowed, writes
 # nothing to the pipeline and touches no script variable, so it can never
@@ -79,20 +88,33 @@ function Test-SavedProfiles([string] $PolicyStore, [object[]] $Saved) {
     return $true
 }
 
-function Restore-Guard {
-    if (-not (Test-Path -LiteralPath $backup)) { throw 'The backup of the previous policy is missing.' }
-    $saved = @(Import-Clixml -LiteralPath $backup)
-    if ($saved.Count -ne 3 -or @(Compare-Object @('Domain','Private','Public') @($saved.Name)).Count -ne 0) {
-        throw 'The firewall backup does not contain all three Windows profiles.'
+# The saved profile values, checked. From the user-writable legacy backup a
+# switched-off firewall is not restored: that file may have been edited.
+function Read-PolicyBackup {
+    $legacy = -not (Test-Path -LiteralPath $backup)
+    $path = if ($legacy) { $legacyBackup } else { $backup }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The backup of the previous policy is missing.' }
+    $saved = @(Import-Clixml -LiteralPath $path)
+    $names = @($saved | ForEach-Object { [string] $_.Name } | Sort-Object -Unique)
+    if ($saved.Count -ne 3 -or ($names -join ',') -ne 'Domain,Private,Public') {
+        throw 'The firewall backup is incomplete.'
     }
     foreach ($item in $saved) {
-        if ([string]$item.Enabled -notin @('True','False','NotConfigured') -or
-            [string]$item.DefaultOutboundAction -notin @('Allow','Block','NotConfigured') -or
-            [string]$item.AllowLocalFirewallRules -notin @('True','False','NotConfigured')) {
-            throw 'The firewall backup contains an invalid profile setting.'
+        $enabled = [string] $item.Enabled
+        $outbound = [string] $item.DefaultOutboundAction
+        $local = [string] $item.AllowLocalFirewallRules
+        if ($enabled -notin @('True','False','NotConfigured') -or
+            $outbound -notin @('Allow','Block','NotConfigured') -or
+            $local -notin @('True','False','NotConfigured')) {
+            throw 'The firewall backup is invalid.'
         }
+        if ($legacy -and $enabled -eq 'False') { $enabled = 'NotConfigured' }
+        [pscustomobject] @{Name=[string] $item.Name;Enabled=$enabled;DefaultOutboundAction=$outbound;AllowLocalFirewallRules=$local}
     }
+}
 
+function Restore-Guard {
+    $saved = @(Read-PolicyBackup)
     $alreadyRestored = (Test-SavedProfiles $store $saved) -and (Test-SavedProfiles 'RSOP' $saved) -and
         -not (Get-GuardRules $store $owned) -and -not (Get-GuardRules 'ActiveStore' $owned)
     if (-not $alreadyRestored) {
@@ -112,7 +134,7 @@ function Restore-Guard {
     if (-not (Test-SavedProfiles $store $saved) -or (Get-GuardRules 'ActiveStore' $owned)) {
         throw 'Some guard rules are still active. The backup was kept.'
     }
-    Remove-Item -LiteralPath $backup
+    if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup }
 }
 
 function Invoke-WfpWorker([string] $Operation) {
@@ -144,7 +166,9 @@ function Test-Tcp([string] $Address) {
 
 function Get-ProbeIP([string] $Url, [string] $Proxy) {
     $options = if ($Proxy) { @('--noproxy','invalid.invalid','--proxy',$Proxy) } else { @('--noproxy','*') }
-    $value = & $curl @options -4 --connect-timeout 4 --max-time 8 -fsS $Url 2>$null
+    # -q must come first: it stops curl from reading a _curlrc the unelevated
+    # user controls (extra output files, proxies, resolve overrides).
+    $value = & $curl -q @options --proto '=https' --max-filesize 64 -4 --connect-timeout 4 --max-time 8 -fsS $Url 2>$null
     if ($LASTEXITCODE -ne 0 -or $value -notmatch '^\d+\.\d+\.\d+\.\d+$') {
         throw 'The HTTPS verification did not complete.'
     }
@@ -239,6 +263,7 @@ function Assert-TunReady($connection, [bool] $verifyCore) {
     if ($runtime.mode -ne 'rule' -or -not $runtime.tun.enable -or $runtime.tun.device -ne $tunnel) {
         throw 'The selected Mihomo TUN must be up and in Rule mode.'
     }
+    [int] $controller.OwningProcess
 }
 
 try {
@@ -294,7 +319,7 @@ try {
         $stage = 'SETTINGS'
         $connection = Read-ConnectionSettings
         $stage = 'TUN'
-        Assert-TunReady $connection $false
+        $null = Assert-TunReady $connection $false
         exit 0
     }
     $state = Get-GuardState
@@ -321,7 +346,9 @@ try {
         exit 0
     }
 
-    $wfp = $Action -eq 'WfpEnable'
+    $wfp = $Action -in @('WfpEnable','WfpUpgrade')
+    # Replaces an active older filter set; the direct path is already blocked.
+    $upgrade = $Action -eq 'WfpUpgrade'
     $stage = 'POLICY'
     if ($Action -eq 'CleanLegacy' -or ($state -eq 'LegacyInactive' -and -not $wfp)) {
         if ($state -ne 'LegacyInactive') { throw 'Legacy cleanup requires the old protection to be off.' }
@@ -351,10 +378,15 @@ try {
     $connection = Read-ConnectionSettings
     $stage = 'TUN'
     Set-GuardProgress 'tun'
-    Assert-TunReady $connection $true
+    $corePid = Assert-TunReady $connection $true
     $tunnel = $connection.tunnel
     $core = $connection.core
     $port = $connection.port
+    # The WFP worker uses exactly what was checked here, not a fresh read of
+    # the user-writable settings file.
+    $env:TUNNEL_GUARD_WFP_CORE = $core
+    $env:TUNNEL_GUARD_WFP_ADAPTER = $tunnel
+    $env:TUNNEL_GUARD_WFP_CORE_PID = [string] $corePid
     $stage = 'VERIFY'
     $probe = '9.9.9.9'
     $normalRoute = Find-NetRoute -RemoteIPAddress $probe | Where-Object DestinationPrefix | Select-Object -Last 1
@@ -379,6 +411,7 @@ try {
     $stage = 'VERIFY'
     $hostRoutes = @()
     $started = $false
+    $upgraded = $false
     try {
         foreach ($route in $probes) {
             if (Get-NetRoute -DestinationPrefix $route.prefix -ErrorAction SilentlyContinue) {
@@ -386,7 +419,7 @@ try {
             }
             $hostRoutes += New-NetRoute -DestinationPrefix $route.prefix -InterfaceIndex $route.gateway.InterfaceIndex `
                 -NextHop $route.gateway.NextHop -PolicyStore ActiveStore
-            if (-not (Test-Tcp $route.address)) {
+            if (-not $upgrade -and -not (Test-Tcp $route.address)) {
                 throw 'A direct verification endpoint is unavailable before applying protection.'
             }
         }
@@ -394,7 +427,8 @@ try {
             $stage = 'WFP'
             Set-GuardProgress 'apply'
             $started = $true
-            Invoke-WfpWorker 'Apply'
+            Invoke-WfpWorker $(if ($upgrade) { 'Upgrade' } else { 'Apply' })
+            $upgraded = $upgrade
         } else {
             $stage = 'POLICY'
             Set-GuardProgress 'backup'
@@ -429,7 +463,16 @@ try {
             $failedStage = $stage
             $stage = 'RESTORE'
             Set-GuardProgress 'restore'
-            if ($wfp) { Invoke-WfpWorker 'Remove' } else { Restore-Guard }
+            if ($upgrade) {
+                # A failed Upgrade changed nothing (one transaction). After a
+                # committed one, put the previously verified set back instead
+                # of opening traffic.
+                if ($upgraded) { Invoke-WfpWorker 'Rollback' }
+            } elseif ($wfp) {
+                Invoke-WfpWorker 'Remove'
+            } else {
+                Restore-Guard
+            }
             $stage = $failedStage
         }
         throw
@@ -438,7 +481,7 @@ try {
     }
     Write-Output 'Verified: VPN HTTPS succeeds and direct verification routes are blocked.'
 } catch {
-    if ($Action -in @('Preflight','Enable','Disable','CleanLegacy','WfpEnable','WfpDisable')) {
+    if ($Action -in @('Preflight','Enable','Disable','CleanLegacy','WfpEnable','WfpUpgrade','WfpDisable')) {
         [Console]::Error.WriteLine("TG_STAGE:$stage")
     }
     [Console]::Error.WriteLine($_.Exception.Message)

@@ -5,7 +5,7 @@ import { HealthCheckPanel } from "../components/HealthCheckPanel";
 import { StatusHero } from "../components/StatusHero";
 import type { CheckFixLink } from "../domain/checks";
 import { isConnectionConfigured } from "../domain/settings";
-import { primaryAction } from "../domain/status";
+import { canUpgrade, primaryAction } from "../domain/status";
 
 export function OverviewPage() {
   const app = useApp();
@@ -29,6 +29,7 @@ export function OverviewPage() {
         onRefresh={() => void app.refreshAll()}
         primary={primary}
         onPrimary={() => void app.requestProtection(primary.action)}
+        onUpgrade={canUpgrade(status) ? () => void app.requestProtection("enable") : null}
         clientConfigured={!config.loaded || isConnectionConfigured(config.configured)}
         onOpenClient={() => void app.openClient()}
         openingClient={app.openingClient}
