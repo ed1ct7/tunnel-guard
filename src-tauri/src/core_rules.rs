@@ -10,8 +10,9 @@
 use crate::{
     history::{self, HistoryEntry},
     http::{self, ControllerError},
+    managed_core, profiles,
     rules::{mixin, mixin_content_enabled_for, read_rules},
-    settings::{client_path, load_settings, lock_config, Settings},
+    settings::{client_path, load_settings, lock_config, CoreMode, Settings},
     Result,
 };
 use serde::Serialize;
@@ -476,9 +477,48 @@ fn evaluate(settings: &Settings, history: &[HistoryEntry]) -> Evaluation {
     }
 }
 
+fn evaluate_managed(settings: &Settings) -> CoreRulesState {
+    let runtime = match http::get_json(settings.controller_port, "/rules", None) {
+        Ok(response) => match runtime_rules(&response) {
+            Some(rules) => rules,
+            None => return CoreRulesState::unknown(ControllerError::Invalid.message()),
+        },
+        Err(error) => return CoreRulesState::unknown(error.message()),
+    };
+    let store = match profiles::load_store() {
+        Ok(s) => s,
+        Err(e) => return CoreRulesState::unknown(e),
+    };
+    let saved = match managed_core::load_managed_rules() {
+        Ok(r) => r,
+        Err(e) => return CoreRulesState::unknown(e),
+    };
+    let yaml = match managed_core::build_config_yaml(settings, &store, &saved) {
+        Ok(y) => y,
+        Err(e) => return CoreRulesState::unknown(e),
+    };
+    let Some(root) = parse_generated(yaml.as_bytes()) else {
+        return CoreRulesState::unknown("Не удалось разобрать сгенерированный конфиг.");
+    };
+    let expected: Vec<String> = root
+        .get("rules")
+        .and_then(Value::as_sequence)
+        .map(|seq| {
+            seq.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    CoreRulesState::of(decide(&runtime, &expected))
+}
+
 /// Read-only state for `core_rules_state` / `guardctl core state`.
 pub(crate) fn state() -> Result<CoreRulesState> {
-    Ok(evaluate(&load_settings()?, &history::load()).state)
+    let settings = load_settings()?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        return Ok(evaluate_managed(&settings));
+    }
+    Ok(evaluate(&settings, &history::load()).state)
 }
 
 fn reload_with(settings: &Settings, history: &[HistoryEntry]) -> Result<CoreRulesState> {
@@ -523,6 +563,13 @@ fn reload_with(settings: &Settings, history: &[HistoryEntry]) -> Result<CoreRule
 pub(crate) fn reload() -> Result<CoreRulesState> {
     let _guard = lock_config()?;
     let settings = load_settings()?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        let applied = managed_core::reload_runtime_config()?;
+        if !applied {
+            return Err("Встроенное ядро Mihomo не запущено.".into());
+        }
+        return Ok(evaluate_managed(&settings));
+    }
     reload_with(&settings, &history::load())
 }
 

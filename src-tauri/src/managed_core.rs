@@ -1,0 +1,742 @@
+//! Managed Mihomo core lifecycle, leak-free config generation, node switching,
+//! and latency testing.
+
+use crate::{
+    http,
+    profiles::{self, ProfilesStore},
+    rules::DIRECT_DEFAULT,
+    settings::{
+        atomic_write, core_exe_path, load_settings, lock_config, managed_core_default_path,
+        storage, CoreMode, DnsMode, Settings,
+    },
+    Result,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+
+const RUNTIME_DIR: &str = "runtime";
+const CONFIG_FILE: &str = "config.yaml";
+const LOG_FILE: &str = "core.log";
+const PID_FILE: &str = "core.pid";
+const MANAGED_RULES_FILE: &str = "managed-rules.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ManagedCoreStatus {
+    pub running: bool,
+    pub version: Option<String>,
+    pub active_proxy: Option<String>,
+    pub controller_port: u16,
+    pub proxy_port: u16,
+    pub adapter: String,
+    pub core_installed: bool,
+    pub core_path: String,
+    pub node_count: usize,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProvisionResult {
+    pub core_path: String,
+    pub copied_wintun: bool,
+    pub source: String,
+}
+
+pub(crate) fn runtime_dir() -> Result<PathBuf> {
+    let dir = storage()?.join(RUNTIME_DIR);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+pub(crate) fn config_path() -> Result<PathBuf> {
+    Ok(runtime_dir()?.join(CONFIG_FILE))
+}
+
+pub(crate) fn log_path() -> Result<PathBuf> {
+    Ok(runtime_dir()?.join(LOG_FILE))
+}
+
+pub(crate) fn pid_path() -> Result<PathBuf> {
+    Ok(runtime_dir()?.join(PID_FILE))
+}
+
+pub(crate) fn managed_rules_path() -> Result<PathBuf> {
+    Ok(storage()?.join(MANAGED_RULES_FILE))
+}
+
+pub(crate) fn load_managed_rules() -> Result<Vec<String>> {
+    let path = managed_rules_path()?;
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| "Файл правил managed-rules.json повреждён.".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+pub(crate) fn save_managed_rules(rules: &[String]) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(rules).map_err(|e| e.to_string())?;
+    atomic_write(&managed_rules_path()?, &bytes)
+}
+
+/// Candidate locations on disk where an existing `mihomo.exe` might already live.
+fn candidate_mihomo_paths(settings: &Settings) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(def) = managed_core_default_path() {
+        paths.push(def);
+    }
+    if !settings.core_path.trim().is_empty() {
+        paths.push(PathBuf::from(settings.core_path.trim()));
+    }
+    if !settings.client_path.trim().is_empty() {
+        if let Some(dir) = Path::new(settings.client_path.trim()).parent() {
+            paths.push(dir.join("bin").join("mihomo").join("mihomo.exe"));
+        }
+    }
+    paths.push(PathBuf::from(
+        r"C:\Secret\Apps\Network\v2rayN\bin\mihomo\mihomo.exe",
+    ));
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        paths.push(
+            local
+                .join("Programs")
+                .join("v2rayN")
+                .join("bin")
+                .join("mihomo")
+                .join("mihomo.exe"),
+        );
+    }
+    paths
+}
+
+/// Ensure `%LOCALAPPDATA%\TunnelGuard\core\mihomo.exe` (and `wintun.dll`) exist.
+pub(crate) fn provision_core(source_override: Option<&str>) -> Result<ProvisionResult> {
+    let settings = load_settings()?;
+    let target_exe = managed_core_default_path()?;
+    let target_dir = target_exe
+        .parent()
+        .ok_or("Не удалось определить папку ядра Tunnel Guard.")?;
+    fs::create_dir_all(target_dir).map_err(|e| e.to_string())?;
+
+    let source = if let Some(raw) = source_override.filter(|s| !s.trim().is_empty()) {
+        let p = PathBuf::from(raw.trim());
+        if !p.is_file() {
+            return Err(format!("Файл ядра не найден: {}", p.display()));
+        }
+        p
+    } else {
+        candidate_mihomo_paths(&settings)
+            .into_iter()
+            .find(|p| p.is_file())
+            .ok_or("mihomo.exe не найден автоматически. Укажи путь к mihomo.exe вручную.")?
+    };
+
+    if source != target_exe {
+        fs::copy(&source, &target_exe)
+            .map_err(|e| format!("Не удалось скопировать mihomo.exe: {e}"))?;
+    }
+
+    let mut copied_wintun = target_dir.join("wintun.dll").is_file();
+    if let Some(src_dir) = source.parent() {
+        let src_wintun = src_dir.join("wintun.dll");
+        if src_wintun.is_file() && src_dir != target_dir {
+            let _ = fs::copy(&src_wintun, target_dir.join("wintun.dll"));
+            copied_wintun = target_dir.join("wintun.dll").is_file();
+        }
+        // Copy optional geo databases if present nearby
+        if let Ok(rt) = runtime_dir() {
+            for asset in ["geoip.dat", "geosite.dat", "country.mmdb", "GeoIP.dat"] {
+                let candidate = src_dir.join(asset);
+                if candidate.is_file() && !rt.join(asset).is_file() {
+                    let _ = fs::copy(&candidate, rt.join(asset));
+                }
+            }
+        }
+    }
+
+    // Also copy wintun.dll into runtime_dir (Mihomo resolves wintun relative to exe or -d dir)
+    if target_dir.join("wintun.dll").is_file() {
+        if let Ok(rt) = runtime_dir() {
+            let _ = fs::copy(target_dir.join("wintun.dll"), rt.join("wintun.dll"));
+        }
+    }
+
+    Ok(ProvisionResult {
+        core_path: target_exe.to_string_lossy().into_owned(),
+        copied_wintun,
+        source: source.to_string_lossy().into_owned(),
+    })
+}
+
+/// Build the complete Mihomo YAML configuration for ManagedMihomo mode.
+pub(crate) fn build_config_yaml(
+    settings: &Settings,
+    store: &ProfilesStore,
+    user_rules: &[String],
+) -> Result<String> {
+    if store.nodes.is_empty() {
+        return Err(
+            "Нет ни одного VPN-узла. Импортируй подписку, ключ или профили из v2RayTun во вкладке «Профили и VPN»."
+                .into(),
+        );
+    }
+
+    let mut nodes = store.nodes.clone();
+    profiles::deduplicate_names(&mut nodes);
+
+    // Put active node first in PROXY selector so Mihomo starts on it immediately
+    let active_name = store
+        .active_node_id
+        .as_ref()
+        .and_then(|id| nodes.iter().find(|n| &n.id == id))
+        .or_else(|| nodes.first())
+        .map(|n| n.name.clone())
+        .ok_or("Не выбран активный VPN-узел.")?;
+
+    let mut ordered_names: Vec<String> = Vec::with_capacity(nodes.len() + 2);
+    ordered_names.push(active_name.clone());
+    ordered_names.push("AUTO".into());
+    for node in &nodes {
+        if node.name != active_name {
+            ordered_names.push(node.name.clone());
+        }
+    }
+    ordered_names.push("DIRECT".into());
+
+    let all_node_names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
+    let proxies_json: Vec<Value> = nodes.iter().map(|n| n.proxy.clone()).collect();
+
+    let vpn_only = user_rules.last().is_some_and(|r| r == DIRECT_DEFAULT);
+    let mut final_rules: Vec<String> = Vec::new();
+    for rule in user_rules {
+        if rule != DIRECT_DEFAULT {
+            final_rules.push(rule.clone());
+        }
+    }
+
+    if settings.bypass_lan_direct {
+        for r in [
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,26.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+            "DOMAIN-SUFFIX,local,DIRECT",
+            "DOMAIN-SUFFIX,lan,DIRECT",
+        ] {
+            final_rules.push(r.into());
+        }
+    }
+
+    if settings.bypass_ru_direct && !vpn_only {
+        for r in [
+            "DOMAIN-SUFFIX,ru,DIRECT",
+            "DOMAIN-SUFFIX,su,DIRECT",
+            "DOMAIN-SUFFIX,xn--p1ai,DIRECT",
+            "DOMAIN-SUFFIX,vk.com,DIRECT",
+            "DOMAIN-SUFFIX,vk.me,DIRECT",
+            "DOMAIN-SUFFIX,vk-cdn.net,DIRECT",
+            "DOMAIN-SUFFIX,yandex.net,DIRECT",
+            "DOMAIN-SUFFIX,yandex.com,DIRECT",
+            "DOMAIN-SUFFIX,yastatic.net,DIRECT",
+            "DOMAIN-SUFFIX,ozon.com,DIRECT",
+            "DOMAIN-SUFFIX,ozonusercontent.com,DIRECT",
+            "DOMAIN-SUFFIX,wbstatic.net,DIRECT",
+            "DOMAIN-SUFFIX,sberbank.com,DIRECT",
+            "DOMAIN-SUFFIX,avito.st,DIRECT",
+        ] {
+            final_rules.push(r.into());
+        }
+    }
+
+    final_rules.push(if vpn_only {
+        DIRECT_DEFAULT.into()
+    } else {
+        "MATCH,PROXY".into()
+    });
+
+    let dns = match settings.dns_mode {
+        DnsMode::CleanDoh => {
+            let mut policy = serde_json::Map::new();
+            if settings.bypass_ru_direct {
+                for pat in ["+.ru", "+.su", "+.xn--p1ai"] {
+                    policy.insert(pat.into(), json!(["77.88.8.8#DIRECT"]));
+                }
+            }
+            json!({
+                "enable": true,
+                "ipv6": false,
+                "listen": "127.0.0.1:1053",
+                "enhanced-mode": "fake-ip",
+                "fake-ip-range": "198.18.0.1/16",
+                "fake-ip-filter": [
+                    "*.lan",
+                    "*.local",
+                    "localhost.ptlogin2.qq.com",
+                    "dns.msftncsi.com",
+                    "+.msftconnecttest.com",
+                    "+.msftncsi.com",
+                    "time.*.com",
+                    "ntp.*.com",
+                    "+.pool.ntp.org",
+                    "stun.*.*"
+                ],
+                "default-nameserver": ["77.88.8.8", "1.1.1.1", "8.8.8.8"],
+                "proxy-server-nameserver": ["77.88.8.8", "1.1.1.1", "8.8.8.8"],
+                "nameserver": [
+                    "https://1.1.1.1/dns-query#PROXY",
+                    "https://dns.google/dns-query#PROXY"
+                ],
+                "nameserver-policy": policy
+            })
+        }
+        DnsMode::System => json!({
+            "enable": true,
+            "ipv6": false,
+            "enhanced-mode": "redir-host",
+            "default-nameserver": ["77.88.8.8", "1.1.1.1"],
+            "nameserver": ["1.1.1.1", "8.8.8.8"]
+        }),
+    };
+
+    let config = json!({
+        "mixed-port": settings.proxy_port,
+        "allow-lan": false,
+        "bind-address": "127.0.0.1",
+        "mode": "rule",
+        "log-level": "info",
+        "ipv6": false,
+        "unified-delay": true,
+        "tcp-concurrent": true,
+        "find-process-mode": "always",
+        "external-controller": format!("127.0.0.1:{}", settings.controller_port),
+        "profile": {
+            "store-selected": false,
+            "store-fake-ip": false
+        },
+        "tun": {
+            "enable": true,
+            "stack": "mixed",
+            "device": settings.adapter,
+            "dns-hijack": ["any:53", "tcp://any:53"],
+            "auto-route": true,
+            "auto-detect-interface": true,
+            "strict-route": true
+        },
+        "dns": dns,
+        "proxies": proxies_json,
+        "proxy-groups": [
+            {
+                "name": "PROXY",
+                "type": "select",
+                "proxies": ordered_names
+            },
+            {
+                "name": "AUTO",
+                "type": "url-test",
+                "url": "https://www.gstatic.com/generate_204",
+                "interval": 300,
+                "tolerance": 50,
+                "proxies": all_node_names
+            }
+        ],
+        "rules": final_rules
+    });
+
+    serde_yaml::to_string(&config)
+        .map_err(|_| "Не удалось сгенерировать YAML-конфиг Mihomo.".into())
+}
+
+pub(crate) fn write_runtime_config() -> Result<(PathBuf, String)> {
+    let settings = load_settings()?;
+    let store = profiles::load_store()?;
+    let rules = load_managed_rules()?;
+    let yaml = build_config_yaml(&settings, &store, &rules)?;
+    let path = config_path()?;
+    atomic_write(&path, yaml.as_bytes())?;
+    Ok((path, yaml))
+}
+
+/// Push updated config into an already running managed Mihomo without restart.
+pub(crate) fn reload_runtime_config() -> Result<bool> {
+    let settings = load_settings()?;
+    if settings.core_mode != CoreMode::ManagedMihomo {
+        return Ok(false);
+    }
+    let (_path, yaml) = write_runtime_config()?;
+    match http::put_config_payload(settings.controller_port, &yaml, None) {
+        Ok(()) => Ok(true),
+        Err(http::ControllerError::Unreachable) => Ok(false),
+        Err(err) => Err(err.message()),
+    }
+}
+
+/// Instant active-node switch via `PUT /proxies/PROXY` (plus persisted in `profiles.json`).
+pub(crate) fn switch_node(node_id: &str) -> Result<profiles::ProfilesView> {
+    let (view, name) = profiles::select_node(node_id)?;
+    let settings = load_settings()?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        let _ = write_runtime_config();
+        let _ = http::put_json(
+            settings.controller_port,
+            "/proxies/PROXY",
+            &json!({ "name": name }),
+            None,
+        );
+    }
+    Ok(view)
+}
+
+fn percent_encode_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Measure real latency of a single proxy node through the running Mihomo controller.
+pub(crate) fn test_node_delay(node_id: &str) -> Result<u64> {
+    let settings = load_settings()?;
+    let store = profiles::load_store()?;
+    let name = store
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id)
+        .map(|n| n.name.clone())
+        .ok_or("Узел не найден.")?;
+    let port = active_controller_port(&settings)
+        .ok_or("Сначала запусти VPN-ядро, чтобы замерить задержку.")?;
+    let encoded = percent_encode_segment(&name);
+    let path =
+        format!("/proxies/{encoded}/delay?timeout=5000&url=https://www.gstatic.com/generate_204");
+    let resp = http::get_json_timeout(port, &path, None, Duration::from_secs(7))
+        .map_err(|err| err.message())?;
+    resp.get("delay")
+        .and_then(Value::as_u64)
+        .ok_or("Узел не ответил в течение 5 секунд.".into())
+}
+
+pub(crate) fn active_controller_port(settings: &Settings) -> Option<u16> {
+    match settings.core_mode {
+        CoreMode::ManagedMihomo => Some(settings.controller_port),
+        CoreMode::ExternalV2rayn => {
+            let dir = Path::new(&settings.client_path).parent()?;
+            crate::core_rules::load_generated(dir, settings.proxy_port)
+                .ok()
+                .and_then(|g| g.controller_port())
+                .or_else(|| settings.proxy_port.checked_add(6))
+        }
+    }
+}
+
+pub(crate) fn active_controller_secret(settings: &Settings) -> Option<String> {
+    match settings.core_mode {
+        CoreMode::ManagedMihomo => None,
+        CoreMode::ExternalV2rayn => {
+            let dir = Path::new(&settings.client_path).parent()?;
+            crate::core_rules::load_generated(dir, settings.proxy_port)
+                .ok()
+                .and_then(|g| g.secret())
+        }
+    }
+}
+
+pub(crate) fn status() -> Result<ManagedCoreStatus> {
+    let settings = load_settings()?;
+    let store = profiles::load_store().unwrap_or_default();
+    let core_path_res = core_exe_path(&Settings {
+        core_mode: CoreMode::ManagedMihomo,
+        ..settings.clone()
+    });
+    let (core_installed, core_path_str) = match core_path_res {
+        Ok(p) => (true, p.to_string_lossy().into_owned()),
+        Err(_) => (
+            false,
+            managed_core_default_path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ),
+    };
+
+    let version_resp = http::get_json(settings.controller_port, "/version", None);
+    let (running, version, active_proxy) = match version_resp {
+        Ok(v) => {
+            let ver = v.get("version").and_then(Value::as_str).map(str::to_owned);
+            let active = http::get_json(settings.controller_port, "/proxies/PROXY", None)
+                .ok()
+                .and_then(|p| p.get("now").and_then(Value::as_str).map(str::to_owned));
+            (true, ver, active)
+        }
+        Err(_) => (false, None, None),
+    };
+
+    let last_error = if !running {
+        read_last_core_error()
+    } else {
+        None
+    };
+
+    Ok(ManagedCoreStatus {
+        running,
+        version,
+        active_proxy,
+        controller_port: settings.controller_port,
+        proxy_port: settings.proxy_port,
+        adapter: settings.adapter,
+        core_installed,
+        core_path: core_path_str,
+        node_count: store.nodes.len(),
+        last_error,
+    })
+}
+
+fn read_last_core_error() -> Option<String> {
+    let path = log_path().ok()?;
+    let content = fs::read_to_string(path).ok()?;
+    content
+        .lines()
+        .rev()
+        .find(|line| {
+            let l = line.to_lowercase();
+            l.contains("level=error") || l.contains("level=fatal") || l.contains("erro[")
+        })
+        .map(|s| s.chars().take(240).collect())
+}
+
+// ------------------------------------------------------------------ Process spawn / stop
+
+fn stop_existing_pid() {
+    let Ok(p) = pid_path() else { return };
+    if let Ok(text) = fs::read_to_string(&p) {
+        if let Ok(pid) = text.trim().parse::<u32>() {
+            #[cfg(windows)]
+            {
+                let mut cmd = Command::new("taskkill.exe");
+                cmd.args(["/F", "/PID", &pid.to_string()]);
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                let _ = cmd.output();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = Command::new("kill").arg(pid.to_string()).output();
+            }
+        }
+    }
+    let _ = fs::remove_file(p);
+}
+
+fn spawn_mihomo_direct() -> Result<()> {
+    let settings = load_settings()?;
+    let exe = core_exe_path(&Settings {
+        core_mode: CoreMode::ManagedMihomo,
+        ..settings.clone()
+    })?;
+    let rt = runtime_dir()?;
+    let (cfg_path, _) = write_runtime_config()?;
+
+    stop_existing_pid();
+
+    let log_file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path()?)
+        .map_err(|e| format!("Не удалось открыть core.log: {e}"))?;
+    let err_file = log_file
+        .try_clone()
+        .map_err(|e| format!("Не удалось клонировать core.log: {e}"))?;
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("-d")
+        .arg(&rt)
+        .arg("-f")
+        .arg(&cfg_path)
+        .current_dir(&rt)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(err_file));
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить mihomo.exe: {e}"))?;
+    let _ = fs::write(pid_path()?, child.id().to_string());
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if http::get_json(settings.controller_port, "/version", None).is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    let detail = read_last_core_error().unwrap_or_else(|| "таймаут ожидания контроллера".into());
+    Err(format!("Ядро Mihomo не поднялось: {detail}"))
+}
+
+/// Entry point for elevated `--core-worker start|stop|restart`.
+#[cfg(windows)]
+pub(crate) fn core_worker(args: &[String]) -> i32 {
+    let action = args.first().map(String::as_str).unwrap_or_default();
+    let res = match action {
+        "start" | "restart" => spawn_mihomo_direct(),
+        "stop" => {
+            stop_existing_pid();
+            Ok(())
+        }
+        _ => Err("Неизвестная команда core-worker.".into()),
+    };
+    match res {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("{err}");
+            1
+        }
+    }
+}
+
+pub(crate) fn start_core(parent_hwnd: isize) -> Result<ManagedCoreStatus> {
+    let _lock = lock_config()?;
+    // Validate core binary and profiles before triggering UAC
+    let settings = load_settings()?;
+    let _ = core_exe_path(&Settings {
+        core_mode: CoreMode::ManagedMihomo,
+        ..settings.clone()
+    })?;
+    let _ = write_runtime_config()?;
+    drop(_lock);
+
+    #[cfg(windows)]
+    {
+        if crate::windows::is_admin() {
+            spawn_mihomo_direct()?;
+        } else {
+            crate::windows::elevate_core_worker(parent_hwnd, "start")?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parent_hwnd;
+        spawn_mihomo_direct()?;
+    }
+
+    status()
+}
+
+pub(crate) fn stop_core(parent_hwnd: isize) -> Result<ManagedCoreStatus> {
+    #[cfg(windows)]
+    {
+        if crate::windows::is_admin() {
+            stop_existing_pid();
+        } else {
+            // Try direct stop first; if process is elevated, elevate stop worker
+            stop_existing_pid();
+            let settings = load_settings()?;
+            if http::get_json(settings.controller_port, "/version", None).is_ok() {
+                crate::windows::elevate_core_worker(parent_hwnd, "stop")?;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parent_hwnd;
+        stop_existing_pid();
+    }
+    status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::parse_import_text;
+
+    #[test]
+    fn builds_clean_doh_config_with_tun_and_ru_bypass() {
+        let mut store = ProfilesStore::default();
+        store.nodes = parse_import_text(
+            "vless://11111111-2222-3333-4444-555555555555@example.com:443?security=reality&sni=google.com&pbk=PK&sid=12&fp=chrome#Estonia",
+            "manual",
+        );
+        store.active_node_id = Some(store.nodes[0].id.clone());
+
+        let settings = Settings {
+            core_mode: CoreMode::ManagedMihomo,
+            adapter: "TunnelGuard-TUN".into(),
+            proxy_port: 10808,
+            controller_port: 19090,
+            dns_mode: DnsMode::CleanDoh,
+            bypass_ru_direct: true,
+            bypass_lan_direct: true,
+            ..Settings::default()
+        };
+
+        let yaml = build_config_yaml(
+            &settings,
+            &store,
+            &["DOMAIN-SUFFIX,openai.com,PROXY".into()],
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["mixed-port"].as_u64(), Some(10808));
+        assert_eq!(
+            parsed["external-controller"].as_str(),
+            Some("127.0.0.1:19090")
+        );
+        assert_eq!(parsed["find-process-mode"].as_str(), Some("always"));
+        assert_eq!(parsed["tun"]["enable"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["device"].as_str(), Some("TunnelGuard-TUN"));
+        assert_eq!(parsed["dns"]["enhanced-mode"].as_str(), Some("fake-ip"));
+        let rules = parsed["rules"].as_sequence().unwrap();
+        assert_eq!(
+            rules.first().and_then(|v| v.as_str()),
+            Some("DOMAIN-SUFFIX,openai.com,PROXY")
+        );
+        assert_eq!(rules.last().and_then(|v| v.as_str()), Some("MATCH,PROXY"));
+    }
+
+    #[test]
+    fn builds_vpn_only_config_ending_in_match_direct() {
+        let store = ProfilesStore {
+            nodes: parse_import_text(
+                "hy2://pass@hy.example.com:443?sni=hy.example.com#Fast",
+                "manual",
+            ),
+            ..ProfilesStore::default()
+        };
+        let settings = Settings {
+            core_mode: CoreMode::ManagedMihomo,
+            ..Settings::default()
+        };
+        let yaml = build_config_yaml(
+            &settings,
+            &store,
+            &[
+                "DOMAIN-SUFFIX,chatgpt.com,PROXY".into(),
+                DIRECT_DEFAULT.into(),
+            ],
+        )
+        .unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+        let rules = parsed["rules"].as_sequence().unwrap();
+        assert_eq!(rules.last().and_then(|v| v.as_str()), Some("MATCH,DIRECT"));
+    }
+}

@@ -1,10 +1,11 @@
 use crate::{
     core_rules,
     diagnose::diagnose,
+    managed_core, profiles,
     rules::{config_snapshot, edit_rules, load_rules, upsert_rule, ConfigSnapshot, DIRECT_DEFAULT},
-    settings::{edit_settings, load_settings, open_client, ProtectionBackend},
+    settings::{edit_settings, load_settings, open_client, CoreMode, DnsMode, ProtectionBackend},
     status::{active_rules, apply_protection_headless, read_status, read_vpn_targets, Action},
-    Result,
+    traffic, Result,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -56,6 +57,20 @@ enum Command {
         #[command(subcommand)]
         command: CoreCommand,
     },
+    /// Manage VPN subscriptions and proxy nodes in Tunnel Guard.
+    Profiles {
+        #[command(subcommand)]
+        command: ProfilesCommand,
+    },
+    /// Live connections, direct-exit count, and core error logs.
+    Traffic,
+}
+
+#[derive(Subcommand)]
+enum ProfilesCommand {
+    List,
+    ImportV2raytun,
+    ImportFile { file: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -64,6 +79,13 @@ enum CoreCommand {
     State,
     /// Load the saved bypass rules into the running Mihomo (no restart).
     Reload,
+    /// Copy mihomo.exe and wintun.dll into Tunnel Guard's core directory.
+    Provision {
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Generate and write runtime/config.yaml for the managed core.
+    BuildConfig,
 }
 
 #[derive(Subcommand)]
@@ -78,6 +100,18 @@ enum SettingsCommand {
         proxy_port: Option<u16>,
         #[arg(long, value_enum)]
         protection_backend: Option<ProtectionBackend>,
+        #[arg(long, value_enum)]
+        core_mode: Option<CoreMode>,
+        #[arg(long)]
+        core_path: Option<String>,
+        #[arg(long)]
+        controller_port: Option<u16>,
+        #[arg(long, value_enum)]
+        dns_mode: Option<DnsMode>,
+        #[arg(long)]
+        bypass_ru: Option<bool>,
+        #[arg(long)]
+        bypass_lan: Option<bool>,
     },
 }
 
@@ -207,11 +241,23 @@ fn execute(command: Command) -> Result<Value> {
                     adapter,
                     proxy_port,
                     protection_backend,
+                    core_mode,
+                    core_path,
+                    controller_port,
+                    dns_mode,
+                    bypass_ru,
+                    bypass_lan,
                 } => {
                     if client_path.is_none()
                         && adapter.is_none()
                         && proxy_port.is_none()
                         && protection_backend.is_none()
+                        && core_mode.is_none()
+                        && core_path.is_none()
+                        && controller_port.is_none()
+                        && dns_mode.is_none()
+                        && bypass_ru.is_none()
+                        && bypass_lan.is_none()
                     {
                         return Err("Укажи хотя бы одну настройку.".into());
                     }
@@ -227,6 +273,24 @@ fn execute(command: Command) -> Result<Value> {
                         }
                         if let Some(value) = protection_backend {
                             current.protection_backend = value;
+                        }
+                        if let Some(value) = core_mode {
+                            current.core_mode = value;
+                        }
+                        if let Some(value) = core_path {
+                            current.core_path = value;
+                        }
+                        if let Some(value) = controller_port {
+                            current.controller_port = value;
+                        }
+                        if let Some(value) = dns_mode {
+                            current.dns_mode = value;
+                        }
+                        if let Some(value) = bypass_ru {
+                            current.bypass_ru_direct = value;
+                        }
+                        if let Some(value) = bypass_lan {
+                            current.bypass_lan_direct = value;
                         }
                         current
                     })?
@@ -337,13 +401,32 @@ fn execute(command: Command) -> Result<Value> {
             Ok(json!({ "started": true }))
         }
         Command::Doctor => Ok(json!({ "diagnosis": diagnose()? })),
-        Command::Core { command } => {
-            let state = match command {
-                CoreCommand::State => core_rules::state()?,
-                CoreCommand::Reload => core_rules::reload()?,
-            };
-            Ok(json!({ "core_rules": state }))
-        }
+        Command::Core { command } => match command {
+            CoreCommand::State => Ok(json!({ "core_rules": core_rules::state()? })),
+            CoreCommand::Reload => Ok(json!({ "core_rules": core_rules::reload()? })),
+            CoreCommand::Provision { source } => {
+                Ok(json!({ "provision": managed_core::provision_core(source.as_deref())? }))
+            }
+            CoreCommand::BuildConfig => {
+                let (path, _) = managed_core::write_runtime_config()?;
+                Ok(json!({ "config_path": path.to_string_lossy() }))
+            }
+        },
+        Command::Profiles { command } => match command {
+            ProfilesCommand::List => Ok(json!({ "profiles": profiles::load_view()? })),
+            ProfilesCommand::ImportV2raytun => {
+                let (view, report) = profiles::import_from_v2raytun()?;
+                Ok(
+                    json!({ "report": report, "node_count": view.nodes.len(), "sub_count": view.subscriptions.len() }),
+                )
+            }
+            ProfilesCommand::ImportFile { file } => {
+                let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+                let (view, report) = profiles::import_text(&text)?;
+                Ok(json!({ "report": report, "node_count": view.nodes.len() }))
+            }
+        },
+        Command::Traffic => Ok(json!({ "traffic": traffic::snapshot()? })),
     }
 }
 

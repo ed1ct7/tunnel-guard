@@ -148,6 +148,9 @@ pub(crate) fn monitor(app: AppHandle) {
 }
 
 fn record_saved(settings: &Settings, rules: &[String]) -> Result<()> {
+    if settings.core_mode == crate::settings::CoreMode::ManagedMihomo {
+        return Ok(());
+    }
     let at = history::file_mtime_ms(&mixin_path(settings)?).ok_or("Mixin.yaml недоступен.")?;
     history::record(rules, at)
 }

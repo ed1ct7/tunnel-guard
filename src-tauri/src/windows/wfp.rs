@@ -535,11 +535,7 @@ pub(super) fn status(adapter: Option<&str>) -> Result<(GuardState, bool)> {
 fn connection() -> Result<(u64, Allocation<FWP_BYTE_BLOB>, Allocation<FWP_BYTE_BLOB>)> {
     let settings = settings::load_settings()?;
     settings::validate_connection(&settings)?;
-    let client = settings::client_path(&settings)?;
-    let mihomo = client
-        .with_file_name("bin")
-        .join("mihomo")
-        .join("mihomo.exe");
+    let mihomo = settings::core_exe_path(&settings)?;
     let system_root = std::env::var_os("SystemRoot").ok_or("SystemRoot не найден.")?;
     let dhcp = Path::new(&system_root).join("System32").join("svchost.exe");
     Ok((

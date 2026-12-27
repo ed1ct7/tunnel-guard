@@ -169,14 +169,26 @@ $stage = 'STATE'
 
 function Read-ConnectionSettings {
     $settings = Get-Content -LiteralPath $SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $client = [string]$settings.client_path
+    $mode = [string]$settings.core_mode
     $tunnel = [string]$settings.adapter
     $port = [int]$settings.proxy_port
-    if (-not [IO.File]::Exists($client) -or -not $tunnel -or $port -lt 1 -or $port -gt 65529) {
-        throw 'The v2rayN connection settings are incomplete.'
+    if (-not $tunnel -or $port -lt 1 -or $port -gt 65529) {
+        throw 'The connection settings are incomplete.'
     }
-    $core = Join-Path (Split-Path -Parent $client) 'bin\mihomo\mihomo.exe'
-    if (-not [IO.File]::Exists($core)) { throw 'Mihomo was not found in the selected v2rayN folder.' }
+    if ($mode -eq 'managed_mihomo') {
+        $core = [string]$settings.core_path
+        if (-not $core) {
+            $core = Join-Path (Split-Path -Parent $SettingsPath) 'core\mihomo.exe'
+        }
+        if (-not [IO.File]::Exists($core)) { throw 'Managed Mihomo core was not found.' }
+    } else {
+        $client = [string]$settings.client_path
+        if (-not [IO.File]::Exists($client)) {
+            throw 'The v2rayN connection settings are incomplete.'
+        }
+        $core = Join-Path (Split-Path -Parent $client) 'bin\mihomo\mihomo.exe'
+        if (-not [IO.File]::Exists($core)) { throw 'Mihomo was not found in the selected v2rayN folder.' }
+    }
     [pscustomobject]@{core=$core;tunnel=$tunnel;port=$port}
 }
 

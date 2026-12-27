@@ -3,6 +3,7 @@ import { Checklist } from "../components/Checklist";
 import { CoreFacts } from "../components/CoreFacts";
 import { StatusHero } from "../components/StatusHero";
 import type { CheckFixLink } from "../domain/checks";
+import { isConnectionConfigured } from "../domain/settings";
 import { primaryAction } from "../domain/status";
 
 export function OverviewPage() {
@@ -27,7 +28,7 @@ export function OverviewPage() {
         onRefresh={() => void app.refreshAll()}
         primary={primary}
         onPrimary={() => void app.requestProtection(primary.action)}
-        clientConfigured={!config.loaded || Boolean(config.configured.client_path)}
+        clientConfigured={!config.loaded || isConnectionConfigured(config.configured)}
         onOpenClient={() => void app.openClient()}
         openingClient={app.openingClient}
         diagnosis={diagnosis.diagnosis}

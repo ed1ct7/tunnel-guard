@@ -29,6 +29,7 @@ import {
   withMode,
   type RouteKind,
 } from "../domain/rules";
+import { isConnectionConfigured } from "../domain/settings";
 
 const modes = [
   {
@@ -85,10 +86,10 @@ export function RoutingPage() {
   const [applyError, setApplyError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
 
-  const configuredClient = Boolean(configured.client_path);
+  const configuredClient = isConnectionConfigured(configured);
   const targets = useVpnTargets(
     configuredClient,
-    `${configured.client_path}|${configured.proxy_port}|${String(status?.adapter_up)}`,
+    `${configured.core_mode}|${configured.client_path}|${configured.core_path}|${configured.proxy_port}|${String(status?.adapter_up)}`,
   );
   const { load: loadCoreRules } = coreRules;
   useEffect(() => {

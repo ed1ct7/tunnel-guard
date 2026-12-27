@@ -125,6 +125,54 @@ pub(crate) fn put_config_payload(port: u16, payload: &str, secret: Option<&str>)
     check_status(response.status().as_u16())
 }
 
+pub(crate) fn put_json(
+    port: u16,
+    path: &str,
+    payload: &serde_json::Value,
+    secret: Option<&str>,
+) -> HttpResult<()> {
+    let url = loopback_url(port, path)?;
+    let body = serde_json::to_string(payload).map_err(|_| ControllerError::BadRequest)?;
+    let mut request = agent(READ_TIMEOUT)
+        .put(&url)
+        .header("Content-Type", "application/json");
+    if let Some(value) = bearer(secret) {
+        request = request.header("Authorization", value);
+    }
+    let response = request.send(body).map_err(map_error)?;
+    check_status(response.status().as_u16())
+}
+
+pub(crate) fn delete(port: u16, path: &str, secret: Option<&str>) -> HttpResult<()> {
+    let url = loopback_url(port, path)?;
+    let mut request = agent(READ_TIMEOUT).delete(&url);
+    if let Some(value) = bearer(secret) {
+        request = request.header("Authorization", value);
+    }
+    let response = request.call().map_err(map_error)?;
+    check_status(response.status().as_u16())
+}
+
+pub(crate) fn get_json_timeout(
+    port: u16,
+    path: &str,
+    secret: Option<&str>,
+    timeout: Duration,
+) -> HttpResult<serde_json::Value> {
+    let url = loopback_url(port, path)?;
+    let mut request = agent(timeout).get(&url);
+    if let Some(value) = bearer(secret) {
+        request = request.header("Authorization", value);
+    }
+    let mut response = request.call().map_err(map_error)?;
+    check_status(response.status().as_u16())?;
+    let body = response
+        .body_mut()
+        .read_to_string()
+        .map_err(|_| ControllerError::Invalid)?;
+    serde_json::from_str(&body).map_err(|_| ControllerError::Invalid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

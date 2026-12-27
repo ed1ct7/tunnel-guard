@@ -7,7 +7,7 @@ use crate::{
     core_rules,
     http::{self, ControllerError},
     rules,
-    settings::{self, Settings},
+    settings::{self, CoreMode, Settings},
     status::now_ms,
     Result,
 };
@@ -400,30 +400,43 @@ pub(crate) fn gather<P>(settings: &Settings, probe: P) -> Inputs
 where
     P: FnOnce(Option<&str>, Option<u16>, Option<u16>) -> Result<SystemFacts> + Send,
 {
-    let client = settings::client_path(settings);
-    let client_dir = client
-        .as_ref()
-        .ok()
-        .and_then(|path| path.parent().map(Path::to_path_buf));
-    let core_exe = client_dir
-        .as_deref()
-        .is_some_and(|dir| core_exe_path(dir).is_file());
-    let mixin = client.is_ok().then(|| {
-        rules::mixin_path(settings).and_then(|path| rules::mixin_content_enabled_for(&path))
-    });
+    let (client, core_exe, mixin, controller_port, secret) =
+        if settings.core_mode == CoreMode::ManagedMihomo {
+            let core_res = settings::core_exe_path(settings);
+            let ok = core_res.is_ok();
+            (
+                core_res,
+                ok,
+                Some(Ok(true)),
+                Some(settings.controller_port).filter(|port| *port != 0),
+                None,
+            )
+        } else {
+            let client = settings::client_path(settings);
+            let client_dir = client
+                .as_ref()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf));
+            let core_exe = client_dir
+                .as_deref()
+                .is_some_and(|dir| core_exe_path(dir).is_file());
+            let mixin = client.is_ok().then(|| {
+                rules::mixin_path(settings).and_then(|path| rules::mixin_content_enabled_for(&path))
+            });
+            // Port and secret of the running core come from the config v2rayN
+            // generated for it; without one, v2rayN's TUN layout (proxy + 6).
+            let generated = client_dir
+                .as_deref()
+                .and_then(|dir| core_rules::load_generated(dir, settings.proxy_port).ok());
+            let controller_port = generated
+                .as_ref()
+                .and_then(|config| config.controller_port())
+                .or_else(|| settings.proxy_port.checked_add(6))
+                .filter(|port| *port != 0);
+            let secret = generated.as_ref().and_then(|config| config.secret());
+            (client, core_exe, mixin, controller_port, secret)
+        };
     let connection_valid = settings::validate_connection(settings).is_ok();
-    // Port and secret of the running core come from the config v2rayN
-    // generated for it; without one, v2rayN's TUN layout (proxy + 6).
-    let generated = client_dir
-        .as_deref()
-        .and_then(|dir| core_rules::load_generated(dir, settings.proxy_port).ok());
-    let controller_port = generated
-        .as_ref()
-        .and_then(|config| config.controller_port())
-        .or_else(|| settings.proxy_port.checked_add(6))
-        .filter(|port| *port != 0);
-    let secret = generated.as_ref().and_then(|config| config.secret());
-    drop(generated);
     let adapter = connection_valid.then_some(settings.adapter.as_str());
     let proxy_port = connection_valid.then_some(settings.proxy_port);
     let (system, controller) = std::thread::scope(|scope| {

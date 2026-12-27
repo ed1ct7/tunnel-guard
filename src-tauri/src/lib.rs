@@ -6,14 +6,17 @@ mod detect;
 mod diagnose;
 mod history;
 mod http;
+mod managed_core;
 mod monitor;
 mod process_groups;
+mod profiles;
 mod progress;
 mod rules;
 mod settings;
 mod status;
 #[cfg(test)]
 mod test_support;
+mod traffic;
 mod tray;
 #[cfg(windows)]
 mod windows;

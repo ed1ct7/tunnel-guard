@@ -15,6 +15,30 @@ pub(crate) enum ProtectionBackend {
     Wfp,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CoreMode {
+    #[default]
+    ExternalV2rayn,
+    ManagedMihomo,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DnsMode {
+    #[default]
+    CleanDoh,
+    System,
+}
+
+fn default_controller_port() -> u16 {
+    19090
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settings {
     pub client_path: String,
@@ -22,6 +46,18 @@ pub(crate) struct Settings {
     pub proxy_port: u16,
     #[serde(default)]
     pub protection_backend: ProtectionBackend,
+    #[serde(default)]
+    pub core_mode: CoreMode,
+    #[serde(default)]
+    pub core_path: String,
+    #[serde(default = "default_controller_port")]
+    pub controller_port: u16,
+    #[serde(default)]
+    pub dns_mode: DnsMode,
+    #[serde(default = "default_true")]
+    pub bypass_ru_direct: bool,
+    #[serde(default = "default_true")]
+    pub bypass_lan_direct: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +67,12 @@ impl Default for Settings {
             adapter: "Mihomo".into(),
             proxy_port: 10808,
             protection_backend: ProtectionBackend::default(),
+            core_mode: CoreMode::default(),
+            core_path: String::new(),
+            controller_port: default_controller_port(),
+            dns_mode: DnsMode::default(),
+            bypass_ru_direct: true,
+            bypass_lan_direct: true,
         }
     }
 }
@@ -99,6 +141,58 @@ pub(crate) fn client_path(settings: &Settings) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn managed_core_default_path() -> Result<PathBuf> {
+    let name = if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    };
+    Ok(storage()?.join("core").join(name))
+}
+
+pub(crate) fn core_exe_path(settings: &Settings) -> Result<PathBuf> {
+    match settings.core_mode {
+        CoreMode::ExternalV2rayn => {
+            let client = client_path(settings)?;
+            let name = if cfg!(windows) {
+                "mihomo.exe"
+            } else {
+                "mihomo"
+            };
+            let core = client.with_file_name("bin").join("mihomo").join(name);
+            if !core.is_file() {
+                return Err(format!(
+                    "Не найден исполняемый файл ядра: {}",
+                    core.display()
+                ));
+            }
+            Ok(core)
+        }
+        CoreMode::ManagedMihomo => {
+            let raw = settings.core_path.trim();
+            let path = if raw.is_empty() {
+                managed_core_default_path()?
+            } else {
+                PathBuf::from(raw)
+            };
+            let valid_ext = if cfg!(windows) {
+                path.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            } else {
+                true
+            };
+            if !path.is_absolute() || !path.is_file() || !valid_ext {
+                return Err(
+                    "Не найден исполняемый файл mihomo.exe. Настрой встроенное ядро во вкладке «Подключение»."
+                        .into(),
+                );
+            }
+            Ok(path)
+        }
+    }
+}
+
 /// Adapter name and proxy port sanity check (no IO).
 pub(crate) fn validate_connection(settings: &Settings) -> Result<()> {
     if settings.adapter.trim().is_empty()
@@ -108,6 +202,11 @@ pub(crate) fn validate_connection(settings: &Settings) -> Result<()> {
         || settings.proxy_port > 65529
     {
         return Err("Проверь имя TUN-адаптера и порт прокси.".into());
+    }
+    if settings.core_mode == CoreMode::ManagedMihomo
+        && (settings.controller_port == 0 || settings.controller_port == settings.proxy_port)
+    {
+        return Err("Порт контроллера должен отличаться от порта прокси (1..65535).".into());
     }
     Ok(())
 }
@@ -135,7 +234,14 @@ pub(crate) fn edit_settings(
     if !state_allows_settings_edit(crate::status::read_status()?.state) {
         return Err("Сначала выключи защиту.".into());
     }
-    client_path(&settings)?;
+    match settings.core_mode {
+        CoreMode::ExternalV2rayn => {
+            client_path(&settings)?;
+        }
+        CoreMode::ManagedMihomo => {
+            core_exe_path(&settings)?;
+        }
+    }
     validate_connection(&settings)?;
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
     atomic_write(&storage()?.join("settings.json"), &bytes)?;

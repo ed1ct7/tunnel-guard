@@ -670,6 +670,135 @@ export class MockBackend {
       this.schedulePoll();
       return Promise.resolve(null);
     },
+    profiles_load: () =>
+      Promise.resolve({
+        subscriptions: [],
+        nodes: servers.map((name, i) => ({
+          id: `n-${i}`,
+          name,
+          source_id: "manual",
+          protocol: "vless",
+          server_hint: `node${i}.example.com:443`,
+        })),
+        active_node_id: "n-0",
+        v2raytun_available: true,
+      }),
+    profiles_import_text: () =>
+      Promise.resolve([
+        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        { added_nodes: 1, added_subscriptions: 0, skipped: 0, note: null },
+      ]),
+    profiles_add_subscription: () =>
+      Promise.resolve([
+        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        { added_nodes: 3, added_subscriptions: 1, skipped: 0, note: null },
+      ]),
+    profiles_refresh_subscription: () =>
+      Promise.resolve([
+        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: false },
+        { added_nodes: 3, added_subscriptions: 0, skipped: 0, note: null },
+      ]),
+    profiles_delete_subscription: () =>
+      Promise.resolve({
+        subscriptions: [],
+        nodes: [],
+        active_node_id: null,
+        v2raytun_available: false,
+      }),
+    profiles_delete_node: () =>
+      Promise.resolve({
+        subscriptions: [],
+        nodes: [],
+        active_node_id: null,
+        v2raytun_available: false,
+      }),
+    profiles_select_node: (args) => {
+      const id = (args as { id: string }).id;
+      return Promise.resolve({
+        subscriptions: [],
+        nodes: servers.map((name, i) => ({
+          id: `n-${i}`,
+          name,
+          source_id: "manual",
+          protocol: "vless",
+          server_hint: `node${i}.example.com:443`,
+        })),
+        active_node_id: id,
+        v2raytun_available: false,
+      });
+    },
+    profiles_import_v2raytun: () =>
+      Promise.resolve([
+        { subscriptions: [], nodes: [], active_node_id: null, v2raytun_available: true },
+        { added_nodes: 5, added_subscriptions: 1, skipped: 1, note: null },
+      ]),
+    profiles_ping_node: () => Promise.resolve(48),
+    managed_core_status: () =>
+      Promise.resolve({
+        running: this.world.coreRunning,
+        version: this.world.coreRunning ? "v1.19.34" : null,
+        active_proxy: this.world.activeServer,
+        controller_port: this.world.settings.controller_port,
+        proxy_port: this.world.settings.proxy_port,
+        adapter: this.world.settings.adapter,
+        core_installed: true,
+        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        node_count: servers.length,
+        last_error: null,
+      }),
+    managed_core_provision: () =>
+      Promise.resolve({
+        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        copied_wintun: true,
+        source: "C:\\Secret\\Apps\\Network\\v2rayN\\bin\\mihomo\\mihomo.exe",
+      }),
+    managed_core_start: () => {
+      this.world.coreRunning = true;
+      return Promise.resolve({
+        running: true,
+        version: "v1.19.34",
+        active_proxy: this.world.activeServer,
+        controller_port: this.world.settings.controller_port,
+        proxy_port: this.world.settings.proxy_port,
+        adapter: this.world.settings.adapter,
+        core_installed: true,
+        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        node_count: servers.length,
+        last_error: null,
+      });
+    },
+    managed_core_stop: () => {
+      this.world.coreRunning = false;
+      return Promise.resolve({
+        running: false,
+        version: null,
+        active_proxy: null,
+        controller_port: this.world.settings.controller_port,
+        proxy_port: this.world.settings.proxy_port,
+        adapter: this.world.settings.adapter,
+        core_installed: true,
+        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        node_count: servers.length,
+        last_error: null,
+      });
+    },
+    traffic_snapshot: () =>
+      Promise.resolve({
+        controller_reachable: this.world.coreRunning,
+        upload_total: 1200000,
+        download_total: 45000000,
+        connections: [],
+        direct_internet_count: 0,
+        proxy_count: 0,
+        reject_count: 0,
+        logs: [],
+        error_count: 0,
+        warn_count: 0,
+        checked_at: Date.now(),
+      }),
+    traffic_close_connection: () => Promise.resolve(null),
+    traffic_close_all: () => Promise.resolve(null),
+    traffic_quick_route: () => Promise.resolve([...this.world.rules]),
   };
 }
 

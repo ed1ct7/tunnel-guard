@@ -4,7 +4,7 @@ pub(crate) use wfp::group_network;
 use crate::{
     core_rules::load_generated,
     progress::{parse_progress, Progress, ProgressStage, PROGRESS_FILE},
-    settings::{client_path, load_settings, lock_config, storage, ProtectionBackend},
+    settings::{client_path, load_settings, lock_config, storage, CoreMode, ProtectionBackend},
     status::{now_ms, Action, GuardState, Status},
     Result,
 };
@@ -96,6 +96,9 @@ fn run_script(action: &str, progress: Option<&Path>, extra: &[(&str, &OsStr)]) -
 
 fn configured_controller() -> Option<(u16, Option<String>)> {
     let settings = load_settings().ok()?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        return Some((settings.controller_port, None));
+    }
     let client = client_path(&settings).ok()?;
     let config = load_generated(client.parent()?, settings.proxy_port).ok()?;
     Some((config.controller_port()?, config.secret()))
@@ -463,6 +466,20 @@ fn run_elevated(
 
 pub(crate) fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
+}
+
+pub(crate) fn elevate_core_worker(parent: isize, action: &str) -> Result<()> {
+    let parameters = format!("--core-worker {action}");
+    let code = elevated_result(parent, &parameters, |process| unsafe {
+        WaitForSingleObject(process, INFINITE)
+    })?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Не удалось выполнить операцию ядра ({action}), код {code}."
+        ))
+    }
 }
 
 pub(crate) fn elevate_network_worker(

@@ -1,16 +1,19 @@
-import { FolderOpen, RefreshCw, Save, ScanSearch, Undo2 } from "lucide-react";
+import { FolderOpen, RefreshCw, Save, ScanSearch, Undo2, Wrench } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useApp } from "../AppContext";
 import { api, errorText } from "../api/backend";
-import type { CheckId, Settings } from "../api/types";
+import type { CheckId, CoreMode, DnsMode, Settings } from "../api/types";
 import { Button } from "../components/Button";
 import { Checklist } from "../components/Checklist";
 import { Banner, Field, InlineError, PageHeader } from "../components/Layout";
 import { useToasts } from "../components/Toasts";
 import type { CheckFixLink } from "../domain/checks";
+import { cx } from "../domain/format";
 import {
   CONTROLLER_OFFSET,
   MAX_PROXY_PORT,
+  coreModeLabels,
+  dnsModeLabels,
   protectionBackendLabels,
   settingsEditable,
   settingsProblems,
@@ -34,6 +37,9 @@ export function ConnectionPage() {
   const [detection, setDetection] = useState<Detection | null>(null);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+
+  const isManaged = settings.core_mode === "managed_mihomo";
 
   const problems = settingsProblems(settings);
   const invalid = Object.keys(problems).length > 0;
@@ -54,13 +60,39 @@ export function ConnectionPage() {
     try {
       const selected = await api.pickExe();
       if (selected) {
-        edit({ client_path: selected });
-        touch("client_path");
+        if (isManaged) {
+          edit({ core_path: selected });
+          touch("core_path");
+        } else {
+          edit({ client_path: selected });
+          touch("client_path");
+        }
       }
     } catch (reason) {
       setSaveError(errorText(reason));
     } finally {
       setPicking(false);
+    }
+  }
+
+  async function provisionCore() {
+    setProvisioning(true);
+    setSaveError(null);
+    try {
+      const res = await api.managedCoreProvision(settings.core_path.trim() || null);
+      edit({
+        core_mode: "managed_mihomo",
+        core_path: res.core_path,
+        adapter: settings.adapter && settings.adapter !== "Mihomo" ? settings.adapter : "TunnelGuard-TUN",
+      });
+      toasts.push({
+        tone: "success",
+        text: `Ядро подготовлено: ${res.core_path}${res.copied_wintun ? " (wintun.dll скопирован)" : ""}. Не забудь сохранить.`,
+      });
+    } catch (reason) {
+      setSaveError(errorText(reason));
+    } finally {
+      setProvisioning(false);
     }
   }
 
@@ -91,7 +123,12 @@ export function ConnectionPage() {
     event.preventDefault();
     setSubmitted(true);
     if (invalid || locked || !config.settingsDirty) return;
-    const next = { ...settings, client_path: settings.client_path.trim(), adapter: settings.adapter.trim() };
+    const next = {
+      ...settings,
+      client_path: settings.client_path.trim(),
+      core_path: settings.core_path.trim(),
+      adapter: settings.adapter.trim(),
+    };
     setSaving(true);
     setSaveError(null);
     try {
@@ -151,74 +188,154 @@ export function ConnectionPage() {
       )}
 
       <form className="panel connection-form" onSubmit={(event) => void save(event)} noValidate>
-        <div className="detect">
-          <div className="detect-text">
-            <h2>Найти автоматически</h2>
-            <p>
-              Tunnel Guard поищет запущенный и установленный v2rayN и прочитает порт и имя адаптера из его
-              настроек.
-            </p>
-          </div>
-          <Button icon={ScanSearch} busy={detecting} onClick={() => void detect()}>
-            Найти автоматически
-          </Button>
-        </div>
-        {detectError && <InlineError>{detectError}</InlineError>}
-        {detection && (
-          <div className="detect-result" role="status">
-            <p>
-              {detection.found
-                ? "Нашли v2rayN и заполнили поля ниже. Проверь и сохрани."
-                : detection.candidates.length
-                  ? "Нашли несколько копий v2rayN. Выбери нужную:"
-                  : "v2rayN не нашёлся. Укажи путь вручную через «Обзор…»."}
-            </p>
-            {detection.note && <p className="detect-note">{detection.note}</p>}
-            {detection.candidates.length > 0 && (
-              <div className="chips" role="group" aria-label="Другие найденные копии v2rayN">
-                {detection.found && <span className="chips-label">Другие копии:</span>}
-                {detection.candidates.map((path) => (
-                  <button
-                    type="button"
-                    key={path}
-                    className="chip chip-button mono"
-                    title="Использовать эту копию"
-                    onClick={() => {
-                      edit({ client_path: path });
-                      touch("client_path");
-                    }}
-                  >
-                    {path}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
         <Field
-          label="Программа v2rayN"
-          hint="Файл v2rayN.exe. Рядом с ним лежит профиль Mihomo и список правил."
-          error={shown("client_path")}
+          label="Режим VPN-ядра"
+          hint="Во встроенном режиме Tunnel Guard сам управляет Mihomo, подписками, чистым DoH DNS и трафиком — сторонние клиенты (v2rayN / v2RayTun) не нужны."
         >
           {(props) => (
-            <div className="input-with-button">
-              <input
-                {...props}
-                className="mono"
-                value={settings.client_path}
-                placeholder="C:\v2rayN\v2rayN.exe"
-                spellCheck={false}
-                autoComplete="off"
-                onChange={(event) => edit({ client_path: event.target.value })}
-                onBlur={() => touch("client_path")}
-              />
-              <Button icon={FolderOpen} busy={picking} onClick={() => void pickClient()}>
-                Обзор…
-              </Button>
-            </div>
+            <select
+              {...props}
+              value={settings.core_mode}
+              disabled={locked}
+              onChange={(event) => {
+                const mode = event.target.value as CoreMode;
+                edit({
+                  core_mode: mode,
+                  adapter:
+                    mode === "managed_mihomo" && (!settings.adapter || settings.adapter === "Mihomo")
+                      ? "TunnelGuard-TUN"
+                      : settings.adapter,
+                });
+              }}
+            >
+              <option value="managed_mihomo">{coreModeLabels.managed_mihomo}</option>
+              <option value="external_v2rayn">{coreModeLabels.external_v2rayn}</option>
+            </select>
           )}
         </Field>
+
+        {isManaged ? (
+          <>
+            <div className="detect">
+              <div className="detect-text">
+                <h2>Подготовить встроенное ядро Mihomo</h2>
+                <p>
+                  Автоматически найдёт mihomo.exe и wintun.dll на компьютере и скопирует их в папку Tunnel
+                  Guard.
+                </p>
+              </div>
+              <Button
+                icon={Wrench}
+                busy={provisioning}
+                disabled={locked}
+                onClick={() => void provisionCore()}
+              >
+                Подготовить ядро
+              </Button>
+            </div>
+
+            <Field
+              label="Исполняемый файл ядра (mihomo.exe)"
+              hint="Оставь пустым для стандартного пути %LOCALAPPDATA%\\TunnelGuard\\core\\mihomo.exe."
+              error={shown("core_path")}
+            >
+              {(props) => (
+                <div className="input-with-button">
+                  <input
+                    {...props}
+                    className="mono"
+                    value={settings.core_path}
+                    placeholder="C:\Users\...\AppData\Local\TunnelGuard\core\mihomo.exe"
+                    spellCheck={false}
+                    autoComplete="off"
+                    disabled={locked}
+                    onChange={(event) => edit({ core_path: event.target.value })}
+                    onBlur={() => touch("core_path")}
+                  />
+                  <Button
+                    icon={FolderOpen}
+                    busy={picking}
+                    disabled={locked}
+                    onClick={() => void pickClient()}
+                  >
+                    Обзор…
+                  </Button>
+                </div>
+              )}
+            </Field>
+          </>
+        ) : (
+          <>
+            <div className="detect">
+              <div className="detect-text">
+                <h2>Найти автоматически</h2>
+                <p>
+                  Tunnel Guard поищет запущенный и установленный v2rayN и прочитает порт и имя адаптера из его
+                  настроек.
+                </p>
+              </div>
+              <Button icon={ScanSearch} busy={detecting} onClick={() => void detect()}>
+                Найти автоматически
+              </Button>
+            </div>
+            {detectError && <InlineError>{detectError}</InlineError>}
+            {detection && (
+              <div className="detect-result" role="status">
+                <p>
+                  {detection.found
+                    ? "Нашли v2rayN и заполнили поля ниже. Проверь и сохрани."
+                    : detection.candidates.length
+                      ? "Нашли несколько копий v2rayN. Выбери нужную:"
+                      : "v2rayN не нашёлся. Укажи путь вручную через «Обзор…»."}
+                </p>
+                {detection.note && <p className="detect-note">{detection.note}</p>}
+                {detection.candidates.length > 0 && (
+                  <div className="chips" role="group" aria-label="Другие найденные копии v2rayN">
+                    {detection.found && <span className="chips-label">Другие копии:</span>}
+                    {detection.candidates.map((path) => (
+                      <button
+                        type="button"
+                        key={path}
+                        className="chip chip-button mono"
+                        title="Использовать эту копию"
+                        onClick={() => {
+                          edit({ client_path: path });
+                          touch("client_path");
+                        }}
+                      >
+                        {path}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <Field
+              label="Программа v2rayN"
+              hint="Файл v2rayN.exe. Рядом с ним лежит профиль Mihomo и список правил."
+              error={shown("client_path")}
+            >
+              {(props) => (
+                <div className="input-with-button">
+                  <input
+                    {...props}
+                    className="mono"
+                    value={settings.client_path}
+                    placeholder="C:\v2rayN\v2rayN.exe"
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(event) => edit({ client_path: event.target.value })}
+                    onBlur={() => touch("client_path")}
+                  />
+                  <Button icon={FolderOpen} busy={picking} onClick={() => void pickClient()}>
+                    Обзор…
+                  </Button>
+                </div>
+              )}
+            </Field>
+          </>
+        )}
 
         <div className="field-row">
           <Field
@@ -259,11 +376,72 @@ export function ConnectionPage() {
             )}
           </Field>
         </div>
-        <p className="controller-note">
-          Порт контроллера Mihomo Tunnel Guard находит сам: берёт его из конфигурации, которую создаёт v2rayN,
-          а если её нет — порт прокси + {CONTROLLER_OFFSET}. Через контроллер он узнаёт режим, TUN и выбранные
-          серверы.
-        </p>
+        {isManaged ? (
+          <>
+            <div className="field-row">
+              <Field
+                label="Порт контроллера (127.0.0.1)"
+                className="field-port"
+                hint="Локальный API ядра для живого трафика и переключения узлов."
+                error={shown("controller_port")}
+              >
+                {(props) => (
+                  <input
+                    {...props}
+                    className="num"
+                    inputMode="numeric"
+                    disabled={locked}
+                    value={Number.isNaN(settings.controller_port) ? "" : String(settings.controller_port)}
+                    onChange={(event) => {
+                      const digits = event.target.value.replace(/\D/g, "").slice(0, 5);
+                      edit({ controller_port: digits ? Number(digits) : Number.NaN });
+                    }}
+                    onBlur={() => touch("controller_port")}
+                  />
+                )}
+              </Field>
+              <Field label="DNS во встроенном ядре" className="field-grow">
+                {(props) => (
+                  <select
+                    {...props}
+                    value={settings.dns_mode}
+                    disabled={locked}
+                    onChange={(event) => edit({ dns_mode: event.target.value as DnsMode })}
+                  >
+                    <option value="clean_doh">{dnsModeLabels.clean_doh}</option>
+                    <option value="system">{dnsModeLabels.system}</option>
+                  </select>
+                )}
+              </Field>
+            </div>
+            <div className="managed-toggles">
+              <label className={cx("check-row", locked && "check-row-disabled")}>
+                <input
+                  type="checkbox"
+                  checked={settings.bypass_ru_direct}
+                  disabled={locked}
+                  onChange={(event) => edit({ bypass_ru_direct: event.target.checked })}
+                />
+                <span>Пускать российские сайты (.ru / .рф / банки / маркетплейсы) напрямую</span>
+              </label>
+              <label className={cx("check-row", locked && "check-row-disabled")}>
+                <input
+                  type="checkbox"
+                  checked={settings.bypass_lan_direct}
+                  disabled={locked}
+                  onChange={(event) => edit({ bypass_lan_direct: event.target.checked })}
+                />
+                <span>Пускать локальные сети и Radmin VPN (192.168/10/26.x) напрямую</span>
+              </label>
+            </div>
+          </>
+        ) : (
+          <p className="controller-note">
+            Порт контроллера Mihomo Tunnel Guard находит сам: берёт его из конфигурации, которую создаёт
+            v2rayN, а если её нет — порт прокси + {CONTROLLER_OFFSET}. Через контроллер он узнаёт режим, TUN и
+            выбранные серверы.
+          </p>
+        )}
 
         <Field label="Способ защиты" hint="WFP — тестовый режим для Windows Home.">
           {(props) => (

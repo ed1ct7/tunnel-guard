@@ -479,3 +479,262 @@
   color: var(--text-faint);
   cursor: not-allowed;
 }
+
+.managed-toggles {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+/* ---------- profiles & managed VPN ---------- */
+
+.core-control-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.core-control-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.core-control-title h2 {
+  font-size: var(--text-l);
+}
+
+.core-control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.core-err-line {
+  margin-top: 6px;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.dot-good {
+  background: var(--good);
+  box-shadow: 0 0 0 3px var(--good-soft);
+}
+
+.dot-idle {
+  background: var(--idle);
+}
+
+.profiles-import-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.import-card {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.import-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 92px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: var(--text-xs);
+}
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.subs-list {
+  display: grid;
+  gap: 8px;
+}
+
+.sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.sub-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-s);
+}
+
+.sub-error {
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: var(--text-xs);
+}
+
+.sub-actions,
+.node-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nodes-table-wrap {
+  overflow-x: auto;
+}
+
+/* ---------- traffic & errors ---------- */
+
+.traffic-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.stat-card {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  text-align: left;
+}
+
+.stat-card-btn {
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.stat-card-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.stat-card-warn {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface));
+}
+
+.stat-card-danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger-soft) 55%, var(--surface));
+}
+
+.stat-label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.stat-value {
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+
+.stat-sub {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.seg-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.seg-active {
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.row-direct-warn td {
+  background: color-mix(in srgb, var(--warn-soft) 45%, transparent);
+}
+
+.route-direct-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.logs-list {
+  display: grid;
+  gap: 4px;
+  max-height: 460px;
+  overflow-y: auto;
+  font-size: var(--text-xs);
+}
+
+.log-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.log-error {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger-soft) 45%, var(--bg));
+}
+
+.log-error .log-level {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.log-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 45%, var(--bg));
+}
+
+.log-warn .log-level {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.log-msg {
+  flex: 1;
+  min-width: 240px;
+  word-break: break-word;
+}

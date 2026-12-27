@@ -1,6 +1,8 @@
 use crate::{
-    history,
-    settings::{atomic_write, client_path, load_settings, lock_config, storage, Settings},
+    history, managed_core,
+    settings::{
+        atomic_write, client_path, load_settings, lock_config, storage, CoreMode, Settings,
+    },
     status::read_vpn_targets,
     Result,
 };
@@ -57,7 +59,11 @@ pub(crate) fn read_rules(root: &Mapping) -> Result<Vec<String>> {
 }
 
 pub(crate) fn load_rules() -> Result<Vec<String>> {
-    read_rules(&mixin(&load_settings()?)?.2)
+    let settings = load_settings()?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        return managed_core::load_managed_rules();
+    }
+    read_rules(&mixin(&settings)?.2)
 }
 
 fn specific_rule(rule: &str) -> Option<(&str, &str, &str)> {
@@ -202,6 +208,20 @@ pub(crate) fn edit_rules(
     if expected_settings.is_some_and(|expected| expected != settings) {
         return Err("Подключение изменилось в другой программе. Перечитай правила.".into());
     }
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        let current = managed_core::load_managed_rules()?;
+        if expected_rules.is_some_and(|expected| expected != current) {
+            return Err("Список изменился в другой программе. Обнови правила и повтори.".into());
+        }
+        let rules = update(current.clone());
+        if rules == current {
+            return Ok(current);
+        }
+        let _check_targets = validate_rule_list(&current, &rules)?;
+        managed_core::save_managed_rules(&rules)?;
+        let _ = managed_core::write_runtime_config();
+        return Ok(rules);
+    }
     let (path, raw, mut root) = mixin(&settings)?;
     let current = read_rules(&root)?;
     if expected_rules.is_some_and(|expected| expected != current) {
@@ -255,9 +275,13 @@ pub(crate) struct ConfigSnapshot {
 
 pub(crate) fn config_snapshot() -> Result<ConfigSnapshot> {
     let settings = load_settings()?;
-    let rules = mixin(&settings)
-        .and_then(|(_, _, root)| read_rules(&root))
-        .ok();
+    let rules = if settings.core_mode == CoreMode::ManagedMihomo {
+        managed_core::load_managed_rules().ok()
+    } else {
+        mixin(&settings)
+            .and_then(|(_, _, root)| read_rules(&root))
+            .ok()
+    };
     Ok(ConfigSnapshot { settings, rules })
 }
 

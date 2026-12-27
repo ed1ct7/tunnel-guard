@@ -11,6 +11,7 @@ import { Sidebar } from "./components/Sidebar";
 import { useToasts } from "./components/Toasts";
 import { blockingProblems, checkTexts } from "./domain/checks";
 import type { Page } from "./domain/navigation";
+import { isConnectionConfigured } from "./domain/settings";
 import { actionSuccess, actionTitles, presentStatus } from "./domain/status";
 import { useConfigState } from "./hooks/useConfigState";
 import { useCoreRules, useDiagnosis } from "./hooks/useDiagnosis";
@@ -19,7 +20,9 @@ import { useProtection } from "./hooks/useProtection";
 import { ConnectionPage } from "./pages/ConnectionPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
+import { ProfilesPage } from "./pages/ProfilesPage";
 import { RoutingPage } from "./pages/RoutingPage";
+import { TrafficPage } from "./pages/TrafficPage";
 
 export function App() {
   const toasts = useToasts();
@@ -61,12 +64,12 @@ export function App() {
 
   // Readiness and core rules follow the protection state: re-check whenever it changes.
   const statusKey = guard.status ? `${guard.status.state}:${guard.status.adapter_up}` : null;
-  const clientPath = config.configured.client_path;
+  const clientKey = `${config.configured.core_mode}:${config.configured.client_path}:${config.configured.core_path}`;
   useEffect(() => {
     if (!statusKey) return;
     void loadDiagnosis();
     void loadCoreRules();
-  }, [statusKey, clientPath, loadDiagnosis, loadCoreRules]);
+  }, [statusKey, clientKey, loadDiagnosis, loadCoreRules]);
 
   // Hint for the backend poll interval (fast while visible, slow in the tray).
   const { refresh: refreshStatus } = guard;
@@ -97,9 +100,9 @@ export function App() {
   }
 
   async function requestProtection(action: ProtectionAction) {
-    if (action === "enable" && !config.configured.client_path) {
+    if (action === "enable" && !isConnectionConfigured(config.configured)) {
       setPage("connection");
-      push({ tone: "info", text: "Выбери установленный v2rayN и сохрани подключение." });
+      push({ tone: "info", text: "Настрой встроенное ядро или путь к v2rayN и сохрани подключение." });
       return;
     }
     if (action === "disable") {
@@ -229,7 +232,7 @@ export function App() {
         : undefined,
     connection: config.settingsDirty
       ? "есть несохранённые изменения"
-      : settingsBroken || (config.loaded && !config.configured.client_path)
+      : settingsBroken || (config.loaded && !isConnectionConfigured(config.configured))
         ? "подключение не настроено"
         : undefined,
   };
@@ -266,6 +269,8 @@ export function App() {
             </Banner>
           )}
           {page === "overview" && <OverviewPage />}
+          {page === "profiles" && <ProfilesPage />}
+          {page === "traffic" && <TrafficPage />}
           {page === "routing" && <RoutingPage />}
           {page === "processes" && <ProcessesPage />}
           {page === "connection" && <ConnectionPage />}

@@ -1,7 +1,9 @@
 import {
+  Activity,
   AppWindow,
   Cable,
   Gauge,
+  Globe,
   Route,
   ShieldAlert,
   ShieldCheck,
@@ -39,6 +41,8 @@ export function StatusIcon({ status, ...props }: { status: Status | null } & Luc
 
 const nav: Array<{ id: Page; icon: LucideIcon }> = [
   { id: "overview", icon: Gauge },
+  { id: "profiles", icon: Globe },
+  { id: "traffic", icon: Activity },
   { id: "routing", icon: Route },
   { id: "processes", icon: AppWindow },
   { id: "connection", icon: Cable },

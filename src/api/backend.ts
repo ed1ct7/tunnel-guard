@@ -135,4 +135,23 @@ export const api = {
   reloadCore: (): Promise<CoreRulesState> => call("reload_core"),
   detectClient: (): Promise<ClientDetection> => call("detect_client"),
   setWindowVisible: (visible: boolean) => call("set_window_visible", { visible }),
+  profilesLoad: () => call("profiles_load"),
+  profilesImportText: (text: string) => call("profiles_import_text", { text }),
+  profilesAddSubscription: (name: string | null, url: string) =>
+    call("profiles_add_subscription", { name, url }),
+  profilesRefreshSubscription: (id: string) => call("profiles_refresh_subscription", { id }),
+  profilesDeleteSubscription: (id: string) => call("profiles_delete_subscription", { id }),
+  profilesDeleteNode: (id: string) => call("profiles_delete_node", { id }),
+  profilesSelectNode: (id: string) => call("profiles_select_node", { id }),
+  profilesImportV2rayTun: () => call("profiles_import_v2raytun"),
+  profilesPingNode: (id: string) => call("profiles_ping_node", { id }),
+  managedCoreStatus: () => call("managed_core_status"),
+  managedCoreProvision: (sourcePath: string | null = null) => call("managed_core_provision", { sourcePath }),
+  managedCoreStart: () => call("managed_core_start"),
+  managedCoreStop: () => call("managed_core_stop"),
+  trafficSnapshot: () => call("traffic_snapshot"),
+  trafficCloseConnection: (id: string) => call("traffic_close_connection", { id }),
+  trafficCloseAll: () => call("traffic_close_all"),
+  trafficQuickRoute: (kind: string, value: string, target: string) =>
+    call("traffic_quick_route", { kind, value, target }),
 };

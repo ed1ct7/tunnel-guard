@@ -104,6 +104,19 @@ pub(crate) fn active_rules() -> Result<serde_json::Value> {
 }
 
 pub(crate) fn read_vpn_targets() -> Result<Vec<String>> {
+    if let Ok(settings) = crate::settings::load_settings() {
+        if settings.core_mode == crate::settings::CoreMode::ManagedMihomo {
+            let mut targets = vec!["PROXY".to_string(), "AUTO".to_string()];
+            if let Ok(store) = crate::profiles::load_store() {
+                for node in store.nodes {
+                    if !targets.iter().any(|t| t == &node.name) {
+                        targets.push(node.name);
+                    }
+                }
+            }
+            return Ok(targets);
+        }
+    }
     #[cfg(windows)]
     return crate::windows::targets();
     #[cfg(not(windows))]

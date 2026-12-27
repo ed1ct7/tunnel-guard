@@ -14,6 +14,9 @@ pub(crate) fn worker_exit_code() -> Option<i32> {
         if args.get(1).map(String::as_str) == Some("--process-network-worker") {
             return Some(process_groups::group_network_worker(&args[2..]));
         }
+        if args.get(1).map(String::as_str) == Some("--core-worker") {
+            return Some(crate::managed_core::core_worker(&args[2..]));
+        }
     }
     None
 }
@@ -52,7 +55,24 @@ pub(crate) fn run() {
             commands::core_rules_state,
             commands::reload_core,
             commands::detect_client,
-            commands::set_window_visible
+            commands::set_window_visible,
+            commands::profiles_load,
+            commands::profiles_import_text,
+            commands::profiles_add_subscription,
+            commands::profiles_refresh_subscription,
+            commands::profiles_delete_subscription,
+            commands::profiles_delete_node,
+            commands::profiles_select_node,
+            commands::profiles_import_v2raytun,
+            commands::profiles_ping_node,
+            commands::managed_core_status,
+            commands::managed_core_provision,
+            commands::managed_core_start,
+            commands::managed_core_stop,
+            commands::traffic_snapshot,
+            commands::traffic_close_connection,
+            commands::traffic_close_all,
+            commands::traffic_quick_route
         ])
         .setup(|app| {
             tray::build_tray(app)?;
