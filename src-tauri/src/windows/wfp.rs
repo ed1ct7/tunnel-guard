@@ -88,7 +88,9 @@ impl Policy {
     fn weight(self) -> u16 {
         match self {
             Self::V1 => 0xe000,
-            Self::V2 => u16::MAX,
+            // Windows BFE reserves 0xFFFB..=0xFFFF and clamps higher sublayer
+            // weights down to 0xFFFA (65530).
+            Self::V2 => 0xfffa,
         }
     }
 
@@ -1206,7 +1208,7 @@ mod tests {
             .iter()
             .filter(|rule| rule.kind == RuleKind::Mihomo)
             .all(|rule| rule.condition_count() == 2));
-        assert_eq!(Policy::V2.weight(), u16::MAX);
+        assert_eq!(Policy::V2.weight(), 0xfffa);
     }
 
     #[test]
