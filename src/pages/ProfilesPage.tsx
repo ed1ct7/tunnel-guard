@@ -659,14 +659,14 @@ export function ProfilesPage() {
 
           {importTab === "keys" && (
             <form className="import-form-inline" onSubmit={(e) => void importRaw(e)}>
-              <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, AmneziaWG/WG .conf, Clash/Mihomo YAML, Xray JSON">
+              <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, vpn:// (Amnezia), AmneziaWG/WG .conf, Clash/Mihomo YAML, Xray JSON">
                 {(props) => (
                   <textarea
                     {...props}
                     className="mono import-textarea"
                     rows={5}
                     value={rawText}
-                    placeholder="Вставь ссылки ключей, содержимое .conf от AmneziaWG/WireGuard или YAML/JSON конфиг..."
+                    placeholder="Вставь ссылки ключей, ключ vpn:// от Amnezia, .conf от AmneziaWG/WireGuard или YAML/JSON конфиг..."
                     spellCheck={false}
                     onChange={(e) => setRawText(e.target.value)}
                   />

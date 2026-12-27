@@ -17,11 +17,13 @@ use crate::{
     status::now_ms,
     Result,
 };
+use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
+    io::Read,
     path::PathBuf,
     process::Command,
 };
@@ -1138,7 +1140,9 @@ pub(crate) fn parse_wireguard_conf(text: &str, source_id: &str) -> Option<ProxyN
     }
 
     let mut awg = Map::new();
-    for key in ["jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"] {
+    for key in [
+        "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4",
+    ] {
         if let Some(raw) = iface.get(key) {
             if let Ok(num) = raw.parse::<u64>() {
                 awg.insert(key.into(), json!(num));
@@ -1206,15 +1210,332 @@ pub(crate) fn parse_wireguard_conf(text: &str, source_id: &str) -> Option<ProxyN
     })
 }
 
-/// Parse any pasted or fetched payload: Clash YAML, Xray JSON, WireGuard/AmneziaWG .conf,
-/// plain share URIs, or base64-encoded share URI list.
+// ------------------------------------------------------------------ Amnezia vpn://
+
+const MAX_AMNEZIA_UNCOMPRESSED: u64 = 4 * 1024 * 1024;
+
+/// Decode an Amnezia `vpn://...` share URI (URL-safe Base64 -> Qt `qCompress`
+/// 4-byte big-endian length prefix + zlib deflate -> JSON).
+pub(crate) fn decode_amnezia_vpn_uri(raw: &str) -> Option<Value> {
+    let payload = raw.trim().strip_prefix("vpn://")?.trim();
+    if payload.is_empty() {
+        return None;
+    }
+    let bytes = decode_base64(payload)?;
+    if bytes.len() > 6 && bytes[4] == 0x78 {
+        let mut decoder = ZlibDecoder::new(&bytes[4..]).take(MAX_AMNEZIA_UNCOMPRESSED);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_ok() {
+            if let Ok(val) = serde_json::from_slice::<Value>(&out) {
+                return Some(val);
+            }
+        }
+    }
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+fn parse_nested_json_value(val: &Value) -> Option<Value> {
+    match val {
+        Value::Object(_) => Some(val.clone()),
+        Value::String(s) => serde_json::from_str::<Value>(s.trim()).ok(),
+        _ => None,
+    }
+}
+
+fn apply_node_name(node: &mut ProxyNode, preferred: Option<&str>) {
+    let Some(name) = preferred.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    node.name = name.to_owned();
+    if let Some(obj) = node.proxy.as_object_mut() {
+        obj.insert("name".into(), json!(name));
+    }
+}
+
+fn parse_amnezia_awg_fields(
+    cfg: &Value,
+    fallback_host: Option<&str>,
+    preferred_name: Option<&str>,
+    source_id: &str,
+) -> Option<ProxyNode> {
+    let obj = cfg.as_object()?;
+    if let Some(ini) = obj.get("config").and_then(Value::as_str) {
+        if let Some(mut node) = parse_wireguard_conf(ini, source_id) {
+            apply_node_name(&mut node, preferred_name);
+            return Some(node);
+        }
+    }
+    let private_key = obj.get("client_priv_key").and_then(Value::as_str)?.trim();
+    let public_key = obj.get("server_pub_key").and_then(Value::as_str)?.trim();
+    let server = obj
+        .get("hostName")
+        .and_then(Value::as_str)
+        .or(fallback_host)
+        .unwrap_or_default()
+        .trim();
+    let port: u16 = obj
+        .get("port")
+        .and_then(|v| {
+            v.as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .unwrap_or(51820);
+    if private_key.is_empty() || public_key.is_empty() || server.is_empty() {
+        return None;
+    }
+
+    let mut awg = Map::new();
+    for (src_key, dst_key) in [
+        ("Jc", "jc"),
+        ("Jmin", "jmin"),
+        ("Jmax", "jmax"),
+        ("S1", "s1"),
+        ("S2", "s2"),
+        ("S3", "s3"),
+        ("S4", "s4"),
+        ("H1", "h1"),
+        ("H2", "h2"),
+        ("H3", "h3"),
+        ("H4", "h4"),
+    ] {
+        let val = obj.get(src_key).or_else(|| obj.get(dst_key));
+        if let Some(num) = val.and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        }) {
+            awg.insert(dst_key.into(), json!(num));
+        }
+    }
+    for (src_key, dst_key) in [
+        ("I1", "i1"),
+        ("I2", "i2"),
+        ("I3", "i3"),
+        ("I4", "i4"),
+        ("I5", "i5"),
+    ] {
+        let val = obj.get(src_key).or_else(|| obj.get(dst_key));
+        if let Some(s) = val
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            awg.insert(dst_key.into(), json!(s));
+        }
+    }
+
+    let is_awg = !awg.is_empty();
+    let protocol = if is_awg { "amneziawg" } else { "wireguard" };
+    let name = preferred_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                if is_awg { "AmneziaWG" } else { "WireGuard" },
+                server
+            )
+        });
+
+    let mut map = Map::new();
+    map.insert("name".into(), json!(name));
+    map.insert("type".into(), json!("wireguard"));
+    map.insert("server".into(), json!(server));
+    map.insert("port".into(), json!(port));
+    map.insert("private-key".into(), json!(private_key));
+    map.insert("public-key".into(), json!(public_key));
+    if let Some(ip) = obj
+        .get("client_ip")
+        .and_then(Value::as_str)
+        .map(|s| s.split('/').next().unwrap_or(s).trim())
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("ip".into(), json!(ip));
+    }
+    if let Some(psk) = obj
+        .get("psk_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("pre-shared-key".into(), json!(psk));
+    }
+    if let Some(mtu) = obj.get("mtu").and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    }) {
+        map.insert("mtu".into(), json!(mtu));
+    }
+    map.insert("udp".into(), json!(true));
+    map.insert("remote-dns-resolve".into(), json!(true));
+    if is_awg {
+        map.insert("amnezia-wg-option".into(), Value::Object(awg));
+    }
+
+    let id = fnv1a_hex(&[source_id, protocol, server, &port.to_string(), &name]);
+    Some(ProxyNode {
+        id,
+        name,
+        source_id: source_id.into(),
+        protocol: protocol.into(),
+        server_hint: mask_server(server, port),
+        proxy: Value::Object(map),
+    })
+}
+
+fn parse_amnezia_json(val: &Value, source_id: &str) -> Result<Vec<ProxyNode>> {
+    let Some(obj) = val.as_object() else {
+        return Ok(Vec::new());
+    };
+    let preferred_name = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .or_else(|| obj.get("name").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let host_fallback = obj.get("hostName").and_then(Value::as_str);
+
+    let mut nodes = Vec::new();
+    if let Some(containers) = obj.get("containers").and_then(Value::as_array) {
+        for container in containers {
+            let Some(c_obj) = container.as_object() else {
+                continue;
+            };
+            for proto_key in ["awg", "wireguard"] {
+                if let Some(last_cfg) = c_obj
+                    .get(proto_key)
+                    .and_then(|p| p.get("last_config"))
+                    .and_then(parse_nested_json_value)
+                {
+                    if let Some(node) = parse_amnezia_awg_fields(
+                        &last_cfg,
+                        host_fallback,
+                        preferred_name,
+                        source_id,
+                    ) {
+                        nodes.push(node);
+                    }
+                }
+            }
+            if let Some(xray_cfg) = c_obj
+                .get("xray")
+                .and_then(|p| p.get("last_config"))
+                .and_then(parse_nested_json_value)
+            {
+                nodes.extend(parse_xray_json(&xray_cfg, preferred_name, source_id));
+            }
+            if let Some(ss_cfg) = c_obj
+                .get("shadowsocks")
+                .and_then(|p| p.get("last_config"))
+                .and_then(parse_nested_json_value)
+            {
+                if let (Some(cipher), Some(password), Some(server)) = (
+                    ss_cfg.get("cipher").and_then(Value::as_str),
+                    ss_cfg.get("password").and_then(Value::as_str),
+                    ss_cfg
+                        .get("hostName")
+                        .and_then(Value::as_str)
+                        .or(host_fallback),
+                ) {
+                    let port: u16 = ss_cfg
+                        .get("port")
+                        .and_then(|v| {
+                            v.as_u64()
+                                .and_then(|n| u16::try_from(n).ok())
+                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        })
+                        .unwrap_or(8388);
+                    let name = preferred_name
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Amnezia SS {server}"));
+                    let proxy = json!({
+                        "name": name,
+                        "type": "ss",
+                        "server": server,
+                        "port": port,
+                        "cipher": cipher,
+                        "password": password,
+                        "udp": true
+                    });
+                    let id = fnv1a_hex(&[source_id, "ss", server, &port.to_string(), &name]);
+                    nodes.push(ProxyNode {
+                        id,
+                        name,
+                        source_id: source_id.into(),
+                        protocol: "ss".into(),
+                        server_hint: mask_server(server, port),
+                        proxy,
+                    });
+                }
+            }
+        }
+    }
+
+    if !nodes.is_empty() {
+        return Ok(nodes);
+    }
+
+    if obj.contains_key("api_config") || obj.contains_key("api_key") {
+        let svc = obj
+            .get("api_config")
+            .and_then(|c| c.get("service_type"))
+            .and_then(Value::as_str)
+            .unwrap_or("amnezia-premium");
+        return Err(format!(
+            "Распознан динамический API-ключ Amnezia ({svc}), но серверы по нему выдаются только через закрытый шлюз libagw официального приложения AmneziaVPN (ключ сборки не публикуется в open-source). Для подключения в TunDeck используй экспорт AmneziaWG (.conf) или статический vpn:// ключ (AmneziaWG / WireGuard / Xray)."
+        ));
+    }
+
+    Ok(parse_xray_json(val, preferred_name, source_id))
+}
+
+fn parse_amnezia_vpn_lines(text: &str, source_id: &str) -> Result<Vec<ProxyNode>> {
+    let mut nodes = Vec::new();
+    let mut last_err: Option<String> = None;
+    for token in text.split_whitespace() {
+        if !token.starts_with("vpn://") {
+            continue;
+        }
+        let Some(val) = decode_amnezia_vpn_uri(token) else {
+            last_err = Some(
+                "Не удалось декодировать ключ vpn:// (проверь, что ключ скопирован целиком)."
+                    .into(),
+            );
+            continue;
+        };
+        match parse_amnezia_json(&val, source_id) {
+            Ok(found) => nodes.extend(found),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if !nodes.is_empty() {
+        return Ok(nodes);
+    }
+    if let Some(err) = last_err {
+        return Err(err);
+    }
+    Ok(Vec::new())
+}
+
+/// Parse any pasted or fetched payload: Amnezia `vpn://`, WireGuard/AmneziaWG `.conf`,
+/// Clash YAML, Xray JSON, plain share URIs, or base64-encoded share URI list.
 pub(crate) fn parse_import_text(text: &str, source_id: &str) -> Vec<ProxyNode> {
     let trimmed = text.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
         return Vec::new();
     }
 
-    // 0. WireGuard / AmneziaWG .conf INI
+    // 0a. Amnezia vpn:// static keys
+    if trimmed.contains("vpn://") {
+        if let Ok(amnezia_nodes) = parse_amnezia_vpn_lines(trimmed, source_id) {
+            if !amnezia_nodes.is_empty() {
+                return amnezia_nodes;
+            }
+        }
+    }
+
+    // 0b. WireGuard / AmneziaWG .conf INI
     if let Some(wg) = parse_wireguard_conf(trimmed, source_id) {
         return vec![wg];
     }
@@ -1325,10 +1646,19 @@ fn fetch_subscription_body(raw_url: &str) -> Result<String> {
 pub(crate) fn import_text(text: &str) -> Result<(ProfilesView, ImportReport)> {
     let _lock = lock_config()?;
     let mut store = load_store()?;
-    let parsed = parse_import_text(text, "manual");
+    let parsed = if text.contains("vpn://") {
+        let amnezia = parse_amnezia_vpn_lines(text, "manual")?;
+        if !amnezia.is_empty() {
+            amnezia
+        } else {
+            parse_import_text(text, "manual")
+        }
+    } else {
+        parse_import_text(text, "manual")
+    };
     if parsed.is_empty() {
         return Err(
-            "Не удалось распознать ключи. Поддерживаются vless://, vmess://, trojan://, ss://, hy2://, tuic://, Clash YAML и Xray JSON."
+            "Не удалось распознать ключи. Поддерживаются vless://, vmess://, trojan://, ss://, hy2://, tuic://, vpn:// (Amnezia), AmneziaWG/WireGuard .conf, Clash YAML и Xray JSON."
                 .into(),
         );
     }
@@ -1808,5 +2138,84 @@ AllowedIPs = 0.0.0.0/0
     fn filters_expired_dummy_nodes() {
         let uri = "vless://11111111-2222-3333-4444-555555555555@a.example.com:443?security=tls#%F0%9F%87%B7%F0%9F%87%BA%20%D0%9C%D0%B5%D1%81%D1%82%20%D0%BD%D0%B5%D1%82%20(%D0%BB%D0%B8%D0%BC%D0%B8%D1%82%208)";
         assert!(parse_import_text(uri, "manual").is_empty());
+    }
+
+    fn encode_amnezia_vpn_uri(json_val: &Value) -> String {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let raw = serde_json::to_vec(json_val).unwrap();
+        let mut buf = (raw.len() as u32).to_be_bytes().to_vec();
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw).unwrap();
+        buf.extend_from_slice(&enc.finish().unwrap());
+        let mut out = String::from("vpn://");
+        for chunk in buf.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+            let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+            let triple = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((triple >> 6) & 63) as usize] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(triple & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn parses_amnezia_vpn_uri_static_awg() {
+        let last_cfg = json!({
+            "client_priv_key": "PRIVKEY_TEST",
+            "server_pub_key": "PUBKEY_TEST",
+            "psk_key": "PSK_TEST",
+            "hostName": "198.51.100.42",
+            "port": 44321,
+            "client_ip": "10.8.1.2/32",
+            "Jc": "4",
+            "Jmin": "40",
+            "Jmax": "70",
+            "S1": "15",
+            "S2": "25",
+            "H1": "101",
+            "H2": "202",
+            "H3": "303",
+            "H4": "404",
+            "I1": "<b 0xc0ffee>"
+        });
+        let uri = encode_amnezia_vpn_uri(&json!({
+            "description": "Germany AWG",
+            "hostName": "198.51.100.42",
+            "containers": [{
+                "container": "amnezia-awg",
+                "awg": { "last_config": last_cfg.to_string() }
+            }]
+        }));
+        let nodes = parse_import_text(&uri, "manual");
+        assert_eq!(nodes.len(), 1);
+        let n = &nodes[0];
+        assert_eq!(n.name, "Germany AWG");
+        assert_eq!(n.protocol, "amneziawg");
+        assert_eq!(n.proxy["type"], "wireguard");
+        assert_eq!(n.proxy["port"], 44321);
+        assert_eq!(n.proxy["amnezia-wg-option"]["jc"], 4);
+        assert_eq!(n.proxy["amnezia-wg-option"]["i1"], "<b 0xc0ffee>");
+    }
+
+    #[test]
+    fn detects_amnezia_premium_api_v2_key_with_clear_message() {
+        let uri = encode_amnezia_vpn_uri(&json!({
+            "name": "Amnezia Premium",
+            "config_version": 2,
+            "api_config": { "service_type": "amnezia-premium" },
+            "auth_data": { "api_key": "dummy" }
+        }));
+        let err = parse_amnezia_vpn_lines(&uri, "manual").unwrap_err();
+        assert!(err.contains("libagw"), "{err}");
     }
 }

@@ -4339,6 +4339,7 @@ name = "tunnel-guard"
 version = "0.6.0-preview.4"
 dependencies = [
  "clap",
+ "flate2",
  "serde",
  "serde_json",
  "serde_yaml",
