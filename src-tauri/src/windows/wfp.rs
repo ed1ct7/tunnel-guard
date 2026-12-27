@@ -729,6 +729,7 @@ struct Inspection {
     complete: bool,
     verified: bool,
     tunnel_matches: bool,
+    detail: Option<String>,
 }
 
 impl Inspection {
@@ -744,25 +745,59 @@ fn inspect(engine: &Engine, policy: Policy, expected_luid: Option<u64>) -> Resul
             && layer.get().weight == policy.weight()
     });
     let marker = engine.sublayer(&policy.verified())?;
+    let mut detail = if !complete_layer {
+        Some(match &layer {
+            None => "sublayer отсутствует".into(),
+            Some(l) => format!(
+                "sublayer flags=0x{:X} weight={}",
+                l.get().flags,
+                l.get().weight
+            ),
+        })
+    } else {
+        None
+    };
     let mut result = Inspection {
         any: layer.is_some() || marker.is_some(),
         complete: complete_layer,
         verified: marker
             .is_some_and(|marker| marker.get().flags & FWPM_SUBLAYER_FLAG_PERSISTENT != 0),
         tunnel_matches: expected_luid.is_some(),
+        detail: None,
     };
     for rule in rules(policy) {
         let Some(filter) = engine.filter(&rule.key)? else {
             result.complete = false;
+            detail.get_or_insert_with(|| format!("фильтр {:?} отсутствует", rule.kind));
             continue;
         };
         result.any = true;
-        result.complete &= valid_filter(rule, filter.get());
+        if !valid_filter(rule, filter.get()) {
+            result.complete = false;
+            let f = filter.get();
+            detail.get_or_insert_with(|| {
+                format!(
+                    "фильтр {:?} невалиден (flags=0x{:X}, conds={}/{}, wtype={})",
+                    rule.kind,
+                    f.flags,
+                    f.numFilterConditions,
+                    rule.condition_count(),
+                    f.weight.r#type
+                )
+            });
+        }
         if rule.interface_condition().is_some() {
-            result.tunnel_matches &=
+            let matches =
                 expected_luid.is_some_and(|luid| expected_interface(rule, filter.get(), luid));
+            if !matches {
+                result.tunnel_matches = false;
+                detail.get_or_insert_with(|| {
+                    format!("фильтр {:?}: интерфейс TUN не совпал", rule.kind)
+                });
+            }
         }
     }
+    result.detail = detail;
     Ok(result)
 }
 
@@ -938,8 +973,8 @@ fn check_core_process(core: &Path) -> Result<()> {
     }
     if !process_matches_elevated_users(pid)? {
         return Err(
-            "Mihomo запущен без прав администратора: новые фильтры его не пропустят. \
-             Запусти v2rayN от имени администратора."
+            "VPN-ядро запущено без прав администратора: фильтры WFP его не пропустят. \
+             Перезапусти встроенное ядро в TunDeck или запусти внешний клиент от имени администратора."
                 .into(),
         );
     }
@@ -1035,7 +1070,10 @@ fn verify() -> Result<()> {
         || policy.verified
         || inspect(&engine, Policy::V1, None)?.any
     {
-        return Err("Набор фильтров WFP или адаптер изменился во время проверки.".into());
+        let reason = policy
+            .detail
+            .unwrap_or_else(|| "набор фильтров или адаптер изменился во время проверки".into());
+        return Err(format!("Проверка фильтров WFP не прошла: {reason}."));
     }
     add_sublayer(
         &engine,

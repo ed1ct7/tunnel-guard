@@ -8,8 +8,8 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { useId } from "react";
-import type { CheckId, CheckStatus, Diagnosis } from "../api/types";
-import { advisoryChecks, checkTexts, skipText, type CheckFixLink } from "../domain/checks";
+import type { CheckId, CheckStatus, CoreMode, Diagnosis } from "../api/types";
+import { advisoryChecks, checkTextFor, checkTexts, skipText, type CheckFixLink } from "../domain/checks";
 import { cx, plural } from "../domain/format";
 import { formatAge, useNow } from "../hooks/useNow";
 import { Button } from "./Button";
@@ -39,6 +39,7 @@ type ChecklistProps = {
   /** Fix links that lead to the page the checklist is already on are hidden. */
   hideLink?: CheckFixLink;
   note?: string;
+  coreMode?: CoreMode;
 };
 
 function summary(diagnosis: Diagnosis, ids: readonly CheckId[] | undefined) {
@@ -71,6 +72,7 @@ export function Checklist({
   only,
   hideLink,
   note,
+  coreMode = "external_v2rayn",
 }: ChecklistProps) {
   const titleId = useId();
   const checks = diagnosis?.checks.filter((check) => !only || only.includes(check.id)) ?? [];
@@ -94,7 +96,7 @@ export function Checklist({
           {(only ?? Object.keys(checkTexts)).map((id) => (
             <li key={id} className="check check-pending">
               <CircleDashed size={18} aria-hidden className="check-glyph" />
-              <span className="check-title">{checkTexts[id as CheckId].title}</span>
+              <span className="check-title">{checkTextFor(id as CheckId, coreMode).title}</span>
             </li>
           ))}
         </ul>
@@ -102,7 +104,7 @@ export function Checklist({
       {checks.length > 0 && (
         <ul className="checks">
           {checks.map((check) => {
-            const text = checkTexts[check.id];
+            const text = checkTextFor(check.id, coreMode);
             const { Icon, label } = glyphs[check.status];
             const problem = check.status === "fail" || check.status === "warn";
             const link = problem && text.link && text.link !== hideLink ? text.link : undefined;
@@ -133,7 +135,11 @@ export function Checklist({
                     icon={link === "connection" ? Settings2 : ExternalLink}
                     onClick={() => onFix(link)}
                   >
-                    {link === "connection" ? "Подключение" : "Открыть v2rayN"}
+                    {link === "connection"
+                      ? "Подключение"
+                      : coreMode === "managed_mihomo"
+                        ? "К серверам"
+                        : "Открыть v2rayN"}
                   </Button>
                 )}
               </li>

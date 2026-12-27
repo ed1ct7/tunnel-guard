@@ -1,5 +1,14 @@
-import { ExternalLink, Power, PowerOff, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
-import type { Diagnosis, ProtectionBackend, Status } from "../api/types";
+import {
+  ExternalLink,
+  Globe,
+  Power,
+  PowerOff,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import type { CoreMode, Diagnosis, ProtectionBackend, Status } from "../api/types";
 import { protectionBackendLabels } from "../domain/settings";
 import { blockingProblems } from "../domain/checks";
 import { cx, plural } from "../domain/format";
@@ -46,6 +55,7 @@ type StatusHeroProps = {
   view: StatusView;
   adapter: string;
   selectedBackend: ProtectionBackend | null;
+  coreMode: CoreMode;
   refreshing: boolean;
   onRefresh: () => void;
   primary: PrimaryAction;
@@ -71,7 +81,10 @@ export function StatusHero(props: StatusHeroProps) {
   let note: string | null = null;
   if (primary.blocked) note = primary.blocked;
   else if (primary.action === "enable" && !props.clientConfigured) {
-    note = "Сначала укажи v2rayN во вкладке «Подключение» — кнопка откроет её.";
+    note =
+      props.coreMode === "managed_mihomo"
+        ? "Сначала подготовь встроенное ядро во вкладке «Подключение» — кнопка откроет её."
+        : "Сначала укажи v2rayN во вкладке «Подключение» — кнопка откроет её.";
   } else if (primary.action === "enable" && diagnosis && !diagnosis.ready) {
     const count = blocking.length;
     note = count
@@ -138,14 +151,16 @@ export function StatusHero(props: StatusHeroProps) {
         )}
         <Button
           variant="ghost"
-          icon={ExternalLink}
-          busy={props.openingClient}
+          icon={props.coreMode === "managed_mihomo" ? Globe : ExternalLink}
+          busy={props.coreMode !== "managed_mihomo" && props.openingClient}
           disabledReason={
-            props.clientConfigured ? null : "Сначала укажи путь к v2rayN во вкладке «Подключение»."
+            props.coreMode === "managed_mihomo" || props.clientConfigured
+              ? null
+              : "Сначала укажи путь к v2rayN во вкладке «Подключение»."
           }
           onClick={props.onOpenClient}
         >
-          Открыть v2rayN
+          {props.coreMode === "managed_mihomo" ? "Подписки и серверы" : "Открыть v2rayN"}
         </Button>
       </div>
       {note && !running && <p className="hero-note">{note}</p>}

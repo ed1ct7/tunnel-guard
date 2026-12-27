@@ -216,22 +216,32 @@ pub(crate) fn assemble(inputs: &Inputs) -> (Vec<Check>, Option<CoreInfo>) {
     let settings = &inputs.settings;
     let probe_failed = "проверка не удалась".to_string();
 
+    let managed = settings.core_mode == CoreMode::ManagedMihomo;
     let client = match &inputs.client {
         Ok(path) => ok(CheckId::Client, path.display().to_string()),
-        Err(_) if settings.client_path.trim().is_empty() => {
+        Err(_) if !managed && settings.client_path.trim().is_empty() => {
             fail(CheckId::Client, "путь не задан".to_string())
         }
+        Err(_) if managed => fail(CheckId::Client, "ядро не подготовлено".to_string()),
         Err(_) => fail(CheckId::Client, settings.client_path.clone()),
     };
-    let core_file = format!(
-        "bin{0}mihomo{0}{1}",
-        std::path::MAIN_SEPARATOR,
+    let core_file = if managed {
         if cfg!(windows) {
-            "mihomo.exe"
+            "mihomo.exe".to_string()
         } else {
-            "mihomo"
+            "mihomo".to_string()
         }
-    );
+    } else {
+        format!(
+            "bin{0}mihomo{0}{1}",
+            std::path::MAIN_SEPARATOR,
+            if cfg!(windows) {
+                "mihomo.exe"
+            } else {
+                "mihomo"
+            }
+        )
+    };
     let core = if !is_ok(&client) {
         skip(CheckId::Core)
     } else if inputs.core_exe {
@@ -239,30 +249,49 @@ pub(crate) fn assemble(inputs: &Inputs) -> (Vec<Check>, Option<CoreInfo>) {
     } else {
         fail(CheckId::Core, format!("нет {core_file}"))
     };
-    let mixin = match (&inputs.mixin, is_ok(&client)) {
-        (_, false) | (None, _) => skip(CheckId::Mixin),
-        (Some(Ok(true)), true) => ok(CheckId::Mixin, "EnableMixinContent=true".to_string()),
-        (Some(Ok(false)), true) => check(
-            CheckId::Mixin,
-            CheckStatus::Warn,
-            "EnableMixinContent=false".to_string(),
-        ),
-        (Some(Err(error)), true) => fail(CheckId::Mixin, error.clone()),
+    let mixin = if managed {
+        ok(CheckId::Mixin, "встроенные правила".to_string())
+    } else {
+        match (&inputs.mixin, is_ok(&client)) {
+            (_, false) | (None, _) => skip(CheckId::Mixin),
+            (Some(Ok(true)), true) => ok(CheckId::Mixin, "EnableMixinContent=true".to_string()),
+            (Some(Ok(false)), true) => check(
+                CheckId::Mixin,
+                CheckStatus::Warn,
+                "EnableMixinContent=false".to_string(),
+            ),
+            (Some(Err(error)), true) => fail(CheckId::Mixin, error.clone()),
+        }
     };
 
     let system = inputs.system.as_ref().ok();
-    let client_running = match system {
-        None => check(
-            CheckId::ClientRunning,
-            CheckStatus::Skip,
-            probe_failed.clone(),
-        ),
-        Some(facts) if facts.client_running => ok(CheckId::ClientRunning, "v2rayN.exe".to_string()),
-        Some(_) => check(
-            CheckId::ClientRunning,
-            CheckStatus::Warn,
-            "v2rayN.exe не запущен".to_string(),
-        ),
+    let reachable_preview = matches!(&inputs.controller, Some(Ok(_)));
+    let client_running = if managed {
+        if reachable_preview {
+            ok(CheckId::ClientRunning, "встроенное ядро".to_string())
+        } else {
+            check(
+                CheckId::ClientRunning,
+                CheckStatus::Warn,
+                "VPN остановлен".to_string(),
+            )
+        }
+    } else {
+        match system {
+            None => check(
+                CheckId::ClientRunning,
+                CheckStatus::Skip,
+                probe_failed.clone(),
+            ),
+            Some(facts) if facts.client_running => {
+                ok(CheckId::ClientRunning, "v2rayN.exe".to_string())
+            }
+            Some(_) => check(
+                CheckId::ClientRunning,
+                CheckStatus::Warn,
+                "v2rayN.exe не запущен".to_string(),
+            ),
+        }
     };
 
     let port = settings.proxy_port;

@@ -12,8 +12,11 @@ export function OverviewPage() {
   const { status, diagnosis, protection, config } = app;
   const primary = primaryAction(status);
 
+  const isManaged = config.configured.core_mode === "managed_mihomo";
+
   function fix(link: CheckFixLink) {
     if (link === "connection") app.navigate("connection");
+    else if (isManaged) app.navigate("profiles");
     else void app.openClient();
   }
 
@@ -25,13 +28,17 @@ export function OverviewPage() {
         view={app.view}
         adapter={config.configured.adapter}
         selectedBackend={config.loaded ? config.configured.protection_backend : null}
+        coreMode={config.configured.core_mode}
         refreshing={app.refreshingStatus || diagnosis.loading}
         onRefresh={() => void app.refreshAll()}
         primary={primary}
         onPrimary={() => void app.requestProtection(primary.action)}
         onUpgrade={canUpgrade(status) ? () => void app.requestProtection("enable") : null}
         clientConfigured={!config.loaded || isConnectionConfigured(config.configured)}
-        onOpenClient={() => void app.openClient()}
+        onOpenClient={() => {
+          if (isManaged) app.navigate("profiles");
+          else void app.openClient();
+        }}
         openingClient={app.openingClient}
         diagnosis={diagnosis.diagnosis}
         run={protection.run}
@@ -47,6 +54,7 @@ export function OverviewPage() {
           loading={diagnosis.loading}
           onRefresh={() => void diagnosis.refresh()}
           onFix={fix}
+          coreMode={config.configured.core_mode}
         />
         <CoreFacts
           diagnosis={diagnosis.diagnosis}

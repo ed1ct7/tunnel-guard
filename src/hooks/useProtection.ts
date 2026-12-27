@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, errorText, subscribe } from "../api/backend";
-import type { ProtectionAction } from "../api/types";
+import type { ProtectionAction, ProtectionBackend } from "../api/types";
 import { advance, failRun, finishRun, startRun, type Run } from "../domain/progress";
 
 export type ProtectionResult = { ok: true } | { ok: false; error: string };
@@ -21,11 +21,13 @@ export function useProtection() {
   }, []);
 
   const start = useCallback(
-    async (action: ProtectionAction): Promise<ProtectionResult> => {
-      if (running.current)
-        return { ok: false, error: "Tunnel Guard уже меняет настройки. Дождись завершения." };
+    async (
+      action: ProtectionAction,
+      backend: ProtectionBackend = "group_policy",
+    ): Promise<ProtectionResult> => {
+      if (running.current) return { ok: false, error: "TunDeck уже меняет настройки. Дождись завершения." };
       running.current = true;
-      setRun(startRun(action, Date.now()));
+      setRun(startRun(action, Date.now(), backend));
       setDialogOpen(true);
       let stop: (() => void) | undefined;
       try {

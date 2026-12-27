@@ -1,9 +1,9 @@
-import type { ProgressStage, ProtectionAction } from "../api/types";
+import type { ProgressStage, ProtectionAction, ProtectionBackend } from "../api/types";
 
 export type StepStage = Exclude<ProgressStage, "done" | "failed">;
 
 export const stageText: Record<StepStage, { label: string; hint?: string }> = {
-  preflight: { label: "Проверяем v2rayN и туннель" },
+  preflight: { label: "Проверяем VPN и туннель" },
   elevate: {
     label: "Подтверди запрос администратора Windows",
     hint: "Окно контроля учётных записей может открыться позади этого окна или мигать на панели задач.",
@@ -12,19 +12,25 @@ export const stageText: Record<StepStage, { label: string; hint?: string }> = {
   tun: { label: "Проверяем TUN-адаптер" },
   egress: { label: "Находим прямой выход в интернет" },
   backup: { label: "Сохраняем текущую политику брандмауэра" },
-  apply: { label: "Применяем правила брандмауэра" },
+  apply: { label: "Применяем правила защиты" },
   policy: {
     label: "Обновляем групповую политику Windows",
     hint: "gpupdate — самый долгий шаг, иногда до минуты.",
   },
   verify: { label: "Проверяем: HTTPS через TUN работает, прямой выход закрыт" },
-  restore: { label: "Возвращаем прежнюю политику брандмауэра" },
+  restore: { label: "Откатываем изменения защиты" },
   cleanup: { label: "Удаляем правила старой версии" },
 };
 
 export const expectedStages: Record<ProtectionAction, StepStage[]> = {
   enable: ["preflight", "elevate", "settings", "tun", "egress", "backup", "apply", "policy", "verify"],
   disable: ["elevate", "restore", "policy"],
+  clean_legacy: ["elevate", "cleanup", "policy"],
+};
+
+export const expectedWfpStages: Record<ProtectionAction, StepStage[]> = {
+  enable: ["preflight", "elevate", "settings", "tun", "egress", "apply", "verify"],
+  disable: ["elevate", "restore"],
   clean_legacy: ["elevate", "cleanup", "policy"],
 };
 
@@ -40,10 +46,15 @@ export type Run = {
 
 export type StepState = "pending" | "active" | "done" | "failed";
 
-export function startRun(action: ProtectionAction, now: number): Run {
+export function startRun(
+  action: ProtectionAction,
+  now: number,
+  backend: ProtectionBackend = "group_policy",
+): Run {
+  const list = backend === "wfp" ? expectedWfpStages[action] : expectedStages[action];
   return {
     action,
-    steps: [...expectedStages[action]],
+    steps: [...list],
     current: null,
     phase: "running",
     error: null,

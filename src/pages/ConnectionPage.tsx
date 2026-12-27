@@ -271,7 +271,10 @@ export function ConnectionPage() {
   }
 
   function fix(link: CheckFixLink) {
-    if (link === "client") void app.openClient();
+    if (link === "client") {
+      if (configured.core_mode === "managed_mihomo") app.navigate("profiles");
+      else void app.openClient();
+    }
   }
 
   const saveReason = locked
@@ -695,6 +698,7 @@ export function ConnectionPage() {
         onFix={fix}
         only={connectionChecks}
         hideLink="connection"
+        coreMode={configured.core_mode}
         note={
           config.settingsDirty
             ? "Проверка относится к сохранённому подключению. Сохрани изменения, чтобы проверить новые."

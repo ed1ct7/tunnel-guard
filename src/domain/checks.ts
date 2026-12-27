@@ -1,4 +1,4 @@
-import type { Check, CheckId, Diagnosis } from "../api/types";
+import type { Check, CheckId, CoreMode, Diagnosis } from "../api/types";
 
 export type CheckFixLink = "connection" | "client";
 
@@ -6,7 +6,7 @@ export type CheckText = {
   title: string;
   /** What to do when the check fails. */
   fix: string;
-  /** Where the fix lives: a page in the app or the v2rayN window. */
+  /** Where the fix lives: a page in the app or the VPN client. */
   link?: CheckFixLink;
 };
 
@@ -56,6 +56,57 @@ export const checkTexts: Record<CheckId, CheckText> = {
     link: "client",
   },
 };
+
+export const managedCheckTexts: Record<CheckId, CheckText> = {
+  client: {
+    title: "Встроенное ядро TunDeck",
+    fix: "Подготовь встроенное ядро Mihomo во вкладке «Подключение» или «Подписки и серверы».",
+    link: "connection",
+  },
+  core: {
+    title: "Исполняемый файл mihomo.exe",
+    fix: "Нажми «Подготовить ядро» во вкладке «Подключение», чтобы скопировать mihomo.exe и wintun.dll.",
+    link: "connection",
+  },
+  mixin: {
+    title: "Правила маршрутизации TunDeck",
+    fix: "Управляются прямо во вкладке «Маршрутизация».",
+  },
+  client_running: {
+    title: "Встроенный VPN запущен",
+    fix: "Нажми «Подключить VPN» во вкладке «Подписки и серверы».",
+    link: "client",
+  },
+  proxy: {
+    title: "Локальный прокси отвечает",
+    fix: "Подключи VPN во вкладке «Подписки и серверы» или проверь порт прокси во вкладке «Подключение».",
+    link: "client",
+  },
+  controller: {
+    title: "Контроллер ядра отвечает",
+    fix: "Перезапусти встроенный VPN во вкладке «Подписки и серверы» или проверь порт контроллера.",
+    link: "client",
+  },
+  adapter: {
+    title: "TUN-адаптер подключён",
+    fix: "Подключи VPN во вкладке «Подписки и серверы». Если VPN уже запущен, проверь имя адаптера во вкладке «Подключение».",
+    link: "connection",
+  },
+  tun: {
+    title: "TUN включён в ядре",
+    fix: "Перезапусти VPN во вкладке «Подписки и серверы» — имя TUN-адаптера должно совпадать с настройками.",
+    link: "client",
+  },
+  mode: {
+    title: "Режим маршрутизации — Rule",
+    fix: "Перезапусти VPN во вкладке «Подписки и серверы», чтобы восстановить режим Rule.",
+    link: "client",
+  },
+};
+
+export function checkTextFor(id: CheckId, mode: CoreMode = "external_v2rayn"): CheckText {
+  return mode === "managed_mihomo" ? managedCheckTexts[id] : checkTexts[id];
+}
 
 /** Checks that do not block enabling protection (see `Diagnosis.ready`). */
 export const advisoryChecks: ReadonlySet<CheckId> = new Set(["mixin", "client_running"]);

@@ -48,6 +48,20 @@ use windows_sys::Win32::{
 static CHANGE: Mutex<()> = Mutex::new(());
 const SCRIPT: &str = include_str!("firewall.ps1");
 const PROGRESS_POLL: Duration = Duration::from_millis(250);
+const LAST_ERROR_FILE: &str = "last-error.txt";
+
+fn read_last_worker_error() -> Option<String> {
+    let path = system::state_directory().ok()?.join(LAST_ERROR_FILE);
+    let text = fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(400).collect())
+}
+
+fn clear_last_worker_error() {
+    if let Ok(dir) = system::state_directory() {
+        let _ = fs::remove_file(dir.join(LAST_ERROR_FILE));
+    }
+}
 
 fn powershell(action: &str) -> Result<Output> {
     run_script(action, None, &[])
@@ -366,6 +380,7 @@ fn run_worker(args: &[String], progress: Option<&Path>) -> i32 {
     if system::secure_state_directory().is_err() {
         return 32;
     }
+    clear_last_worker_error();
     let Ok(wfp) = wfp::status(None) else {
         return 31;
     };
@@ -539,7 +554,16 @@ fn run_elevated(
     let code = elevated_result(parent, &parameters, |process| {
         progress.watch(report, || unsafe { WaitForSingleObject(process, INFINITE) })
     })?;
-    worker_result(code)
+    match worker_result(code) {
+        Ok(()) => Ok(()),
+        Err(base) => {
+            if let Some(detail) = read_last_worker_error() {
+                Err(format!("{base} ({detail})"))
+            } else {
+                Err(base)
+            }
+        }
+    }
 }
 
 pub(crate) fn is_admin() -> bool {
@@ -641,12 +665,12 @@ pub fn worker_result(code: u32) -> Result<()> {
     match code {
         0 => Ok(()),
         22 => Err("Для изменения защиты запусти guardctl из консоли с правами администратора.".into()),
-        23 => Err("Туннель Mihomo ещё не готов. Подключи профиль в v2rayN, включи Enable TUN в режиме Rule и повтори. Если ошибка осталась, проверь имя адаптера и порт во вкладке «Подключение».".into()),
+        23 => Err("Туннель VPN ещё не готов. Подключи VPN во вкладке «Подписки и серверы» (или включи Enable TUN в режиме Rule во внешнем клиенте) и повтори. Если ошибка осталась, проверь имя адаптера и порт во вкладке «Подключение».".into()),
         24 => Err("В локальной групповой политике уже есть исходящие правила. Существующая политика сохранена.".into()),
         25 => Err("Проверка связи не прошла. Проверь соединение через VPN и фактическое состояние защиты.".into()),
         26 => Err("Не удалось восстановить прежнюю политику. Проверь резервную копию правил.".into()),
         28 => Err("Tunnel Guard уже меняет настройки. Повтори после завершения операции.".into()),
-        29 => Err("Проверь путь к v2rayN, имя TUN-адаптера и порт прокси во вкладке «Подключение».".into()),
+        29 => Err("Проверь настройки ядра, имя TUN-адаптера и порт прокси во вкладке «Подключение».".into()),
         30 => Err("Windows не применила ожидаемую политику брандмауэра. Проверь фактический статус защиты в панели.".into()),
         31 => Err("Windows не подтвердила состояние фильтров WFP. Проверь фактический статус защиты в панели.".into()),
         32 => Err("Не удалось подготовить защищённую папку %ProgramData%\\TunnelGuard. Если её создал не администратор, удали её и повтори.".into()),

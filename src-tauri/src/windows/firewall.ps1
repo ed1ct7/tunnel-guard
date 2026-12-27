@@ -138,9 +138,19 @@ function Restore-Guard {
 }
 
 function Invoke-WfpWorker([string] $Operation) {
-    $worker = Start-Process -FilePath $env:TUNNEL_GUARD_WFP_WORKER -ArgumentList @('--wfp-worker',$Operation) `
-        -WindowStyle Hidden -Wait -PassThru
-    if ($worker.ExitCode -ne 0) { throw "Tunnel Guard WFP operation $Operation failed." }
+    $psi = [Diagnostics.ProcessStartInfo]::new($env:TUNNEL_GUARD_WFP_WORKER, "--wfp-worker $Operation")
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    $errText = $proc.StandardError.ReadToEnd().Trim()
+    $proc.WaitForExit()
+    $code = $proc.ExitCode
+    $proc.Dispose()
+    if ($code -ne 0) {
+        if ($errText) { throw $errText }
+        throw "WFP $Operation failed (exit $code)."
+    }
 }
 
 function Find-PhysicalGateway([string] $Family, [string] $Tunnel) {
@@ -481,9 +491,16 @@ try {
     }
     Write-Output 'Verified: VPN HTTPS succeeds and direct verification routes are blocked.'
 } catch {
+    $errMessage = [string] $_.Exception.Message
+    if ($StatePath) {
+        try {
+            $errFile = Join-Path $StatePath 'last-error.txt'
+            [IO.File]::WriteAllText($errFile, $errMessage, [Text.UTF8Encoding]::new($false))
+        } catch { }
+    }
     if ($Action -in @('Preflight','Enable','Disable','CleanLegacy','WfpEnable','WfpUpgrade','WfpDisable')) {
         [Console]::Error.WriteLine("TG_STAGE:$stage")
     }
-    [Console]::Error.WriteLine($_.Exception.Message)
+    [Console]::Error.WriteLine($errMessage)
     exit 1
 }

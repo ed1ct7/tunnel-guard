@@ -9,7 +9,7 @@ import { Banner } from "./components/Layout";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { Sidebar } from "./components/Sidebar";
 import { useToasts } from "./components/Toasts";
-import { blockingProblems, checkTexts } from "./domain/checks";
+import { blockingProblems, checkTextFor } from "./domain/checks";
 import type { Page } from "./domain/navigation";
 import { isConnectionConfigured } from "./domain/settings";
 import { actionSuccess, actionTitles, presentStatus } from "./domain/status";
@@ -133,7 +133,7 @@ export function App() {
                 <ul className="confirm-list">
                   {blocking.map((check) => (
                     <li key={check.id}>
-                      {checkTexts[check.id].title}
+                      {checkTextFor(check.id, config.configured.core_mode).title}
                       {check.detail && <span className="confirm-detail"> — {check.detail}</span>}
                     </li>
                   ))}
@@ -150,7 +150,11 @@ export function App() {
       });
       if (!ok) return;
     }
-    const result = await protection.start(action);
+    const activeBackend =
+      action === "disable" && guard.status?.active_backend
+        ? guard.status.active_backend
+        : config.configured.protection_backend;
+    const result = await protection.start(action, activeBackend);
     if (!protection.isDialogVisible()) {
       // The dialog was hidden: report the outcome where the user will see it.
       push(
