@@ -1,8 +1,8 @@
-import { Copy, FolderOpen, RefreshCw, Save, ScanSearch, Undo2, Wrench } from "lucide-react";
+import { Copy, Download, FolderOpen, RefreshCw, Save, ScanSearch, Undo2, Wrench } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { useApp } from "../AppContext";
 import { api, errorText } from "../api/backend";
-import type { CheckId, CoreMode, DnsMode, Settings } from "../api/types";
+import type { CheckId, CoreMode, DnsMode, Settings, UpdateInfo } from "../api/types";
 import { Button } from "../components/Button";
 import { Checklist } from "../components/Checklist";
 import { Banner, Field, InlineError, PageHeader } from "../components/Layout";
@@ -39,6 +39,50 @@ export function ConnectionPage() {
   const [picking, setPicking] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [mcpPath, setMcpPath] = useState("guardctl.exe");
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  async function checkUpdates() {
+    setCheckingUpdate(true);
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+      if (info.update_available && info.latest_version) {
+        toasts.push({
+          tone: "info",
+          title: `Доступна версия ${info.latest_version}`,
+          text: "Можно скачать и установить обновление прямо отсюда.",
+        });
+      } else {
+        toasts.push({
+          tone: "success",
+          text: `Установлена актуальная версия (${info.current_version}).`,
+        });
+      }
+    } catch (reason) {
+      toasts.push({ tone: "error", title: "Не удалось проверить обновления", text: errorText(reason) });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function runInstallUpdate() {
+    if (!updateInfo?.asset_url || !updateInfo.asset_name) return;
+    setInstallingUpdate(true);
+    try {
+      await api.installUpdate(updateInfo.asset_url, updateInfo.asset_name, updateInfo.expected_sha256);
+      toasts.push({
+        tone: "success",
+        title: "Установщик запущен",
+        text: "Закрой TunDeck из трея, если установщик попросит заменить файлы.",
+      });
+    } catch (reason) {
+      toasts.push({ tone: "error", title: "Ошибка установки обновления", text: errorText(reason) });
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }
 
   useEffect(() => {
     api
@@ -529,6 +573,38 @@ export function ConnectionPage() {
             : undefined
         }
       />
+
+      <section className="panel mcp-panel">
+        <div className="core-control-head">
+          <div>
+            <h2>Обновление TunDeck</h2>
+            <p className="muted">
+              {updateInfo
+                ? updateInfo.update_available
+                  ? `Текущая: ${updateInfo.current_version} → Доступна: ${updateInfo.latest_version ?? "?"}`
+                  : `Установлена актуальная версия: ${updateInfo.current_version}`
+                : "Проверяет GitHub Releases, сверяет SHA-256 и запускает установщик прямо из приложения (без git pull)."}
+            </p>
+          </div>
+          <div className="node-row-actions">
+            <Button size="sm" icon={RefreshCw} busy={checkingUpdate} onClick={() => void checkUpdates()}>
+              Проверить обновления
+            </Button>
+            {updateInfo?.update_available && updateInfo.asset_url && updateInfo.asset_name && (
+              <Button
+                size="sm"
+                variant="primary"
+                icon={Download}
+                busy={installingUpdate}
+                onClick={() => void runInstallUpdate()}
+              >
+                Установить {updateInfo.latest_version}
+              </Button>
+            )}
+          </div>
+        </div>
+        {updateInfo?.notes && <pre className="mcp-code mono">{updateInfo.notes}</pre>}
+      </section>
 
       <section className="panel mcp-panel">
         <div className="core-control-head">

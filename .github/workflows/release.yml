@@ -1,0 +1,64 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run checks and tests
+        run: |
+          npm run typecheck
+          npm run lint
+          cargo test --manifest-path .\src-tauri\Cargo.toml --locked
+
+      - name: Build Tauri NSIS installer
+        run: npm run tauri -- build
+
+      - name: Compute SHA-256 and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem .\src-tauri\target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "NSIS setup installer was not produced." }
+          $hash = (Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          $tag = $env:GITHUB_REF_NAME
+          if (-not $tag -or -not $tag.StartsWith('v')) {
+            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            $tag = "v$ver"
+          }
+          $notes = @"
+          TunDeck $tag (Windows x64)
+
+          SHA-256:
+          ``$hash`` $($setup.Name)
+          "@
+          gh release create $tag $setup.FullName --title "TunDeck $tag" --notes $notes --latest

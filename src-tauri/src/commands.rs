@@ -10,6 +10,7 @@ use crate::{
     settings::{self, CoreLogLevel, CoreMode, Settings},
     status::{self, Action, Status},
     traffic::{self, TrafficSnapshot},
+    updater::{self, UpdateInfo},
     Result,
 };
 use tauri::AppHandle;
@@ -352,4 +353,21 @@ pub(crate) fn mcp_command_path() -> String {
         .and_then(|p| p.parent().map(|d| d.join("guardctl.exe")))
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "guardctl.exe".into())
+}
+
+#[tauri::command]
+pub(crate) async fn check_update() -> Result<UpdateInfo> {
+    blocking(updater::check_update).await
+}
+
+#[tauri::command]
+pub(crate) async fn install_update(
+    asset_url: String,
+    asset_name: String,
+    expected_sha256: Option<String>,
+) -> Result<String> {
+    blocking(move || {
+        updater::download_and_launch_update(&asset_url, &asset_name, expected_sha256.as_deref())
+    })
+    .await
 }

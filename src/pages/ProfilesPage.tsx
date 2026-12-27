@@ -398,8 +398,8 @@ export function ProfilesPage() {
         </form>
 
         <form className="panel import-card" onSubmit={(e) => void importRaw(e)}>
-          <SectionHead title="Вставить ключи, Clash YAML или Xray JSON" />
-          <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, base64, YAML или JSON">
+          <SectionHead title="Вставить ключи, AmneziaWG/WireGuard .conf, YAML или JSON" />
+          <Field label="vless://, vmess://, trojan://, ss://, hy2://, tuic://, AmneziaWG/WG .conf, Clash YAML, Xray JSON">
             {(props) => (
               <textarea
                 {...props}

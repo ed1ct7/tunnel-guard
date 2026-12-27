@@ -1080,12 +1080,140 @@ fn parse_clash_yaml(text: &str, source_id: &str) -> Vec<ProxyNode> {
     nodes
 }
 
-/// Parse any pasted or fetched payload: Clash YAML, Xray JSON, plain share URIs,
-/// or base64-encoded share URI list.
+// ------------------------------------------------------------------ WireGuard / AmneziaWG .conf
+
+/// Parse standard WireGuard or AmneziaWG / Amnezia Premium `.conf` INI files
+/// into a native Mihomo `type: wireguard` proxy (with `amnezia-wg-option`).
+pub(crate) fn parse_wireguard_conf(text: &str, source_id: &str) -> Option<ProxyNode> {
+    if !text.contains("[Interface]") || !text.contains("[Peer]") {
+        return None;
+    }
+    let mut section = "";
+    let mut iface: HashMap<String, String> = HashMap::new();
+    let mut peer: HashMap<String, String> = HashMap::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed;
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim().to_lowercase();
+            let val = v.trim().to_owned();
+            if section.eq_ignore_ascii_case("[Interface]") {
+                iface.insert(key, val);
+            } else if section.eq_ignore_ascii_case("[Peer]") {
+                peer.insert(key, val);
+            }
+        }
+    }
+
+    let private_key = iface.get("privatekey")?.trim().to_owned();
+    let public_key = peer.get("publickey")?.trim().to_owned();
+    let endpoint = peer.get("endpoint")?.trim();
+    let (server, port_str) = endpoint.rsplit_once(':')?;
+    let server = server.trim_matches(['[', ']']).to_owned();
+    let port: u16 = port_str.trim().parse().ok()?;
+    if private_key.is_empty() || public_key.is_empty() || server.is_empty() {
+        return None;
+    }
+
+    let mut ipv4 = String::new();
+    let mut ipv6 = String::new();
+    if let Some(addrs) = iface.get("address") {
+        for part in addrs.split(',') {
+            let clean = part.trim().split('/').next().unwrap_or("").trim();
+            if clean.contains(':') && ipv6.is_empty() {
+                ipv6 = clean.to_owned();
+            } else if !clean.is_empty() && ipv4.is_empty() {
+                ipv4 = clean.to_owned();
+            }
+        }
+    }
+
+    let mut awg = Map::new();
+    for key in ["jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"] {
+        if let Some(raw) = iface.get(key) {
+            if let Ok(num) = raw.parse::<u64>() {
+                awg.insert(key.into(), json!(num));
+            }
+        }
+    }
+    for key in ["i1", "i2", "i3", "i4", "i5"] {
+        if let Some(raw) = iface.get(key).filter(|s| !s.is_empty()) {
+            awg.insert(key.into(), json!(raw));
+        }
+    }
+
+    let is_awg = !awg.is_empty();
+    let protocol = if is_awg { "amneziawg" } else { "wireguard" };
+    let name = format!(
+        "{} {}",
+        if is_awg { "AmneziaWG" } else { "WireGuard" },
+        server
+    );
+
+    let mut map = Map::new();
+    map.insert("name".into(), json!(name));
+    map.insert("type".into(), json!("wireguard"));
+    map.insert("server".into(), json!(server));
+    map.insert("port".into(), json!(port));
+    map.insert("private-key".into(), json!(private_key));
+    map.insert("public-key".into(), json!(public_key));
+    if !ipv4.is_empty() {
+        map.insert("ip".into(), json!(ipv4));
+    }
+    if !ipv6.is_empty() {
+        map.insert("ipv6".into(), json!(ipv6));
+    }
+    if let Some(psk) = peer.get("presharedkey").filter(|s| !s.is_empty()) {
+        map.insert("pre-shared-key".into(), json!(psk));
+    }
+    if let Some(mtu) = iface.get("mtu").and_then(|s| s.parse::<u64>().ok()) {
+        map.insert("mtu".into(), json!(mtu));
+    }
+    if let Some(dns_raw) = iface.get("dns") {
+        let dns_list: Vec<Value> = dns_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| json!(s))
+            .collect();
+        if !dns_list.is_empty() {
+            map.insert("dns".into(), Value::Array(dns_list));
+        }
+    }
+    map.insert("udp".into(), json!(true));
+    map.insert("remote-dns-resolve".into(), json!(true));
+    if is_awg {
+        map.insert("amnezia-wg-option".into(), Value::Object(awg));
+    }
+
+    let id = fnv1a_hex(&[source_id, protocol, &server, &port.to_string(), &name]);
+    Some(ProxyNode {
+        id,
+        name,
+        source_id: source_id.into(),
+        protocol: protocol.into(),
+        server_hint: mask_server(&server, port),
+        proxy: Value::Object(map),
+    })
+}
+
+/// Parse any pasted or fetched payload: Clash YAML, Xray JSON, WireGuard/AmneziaWG .conf,
+/// plain share URIs, or base64-encoded share URI list.
 pub(crate) fn parse_import_text(text: &str, source_id: &str) -> Vec<ProxyNode> {
     let trimmed = text.trim().trim_start_matches('\u{feff}');
     if trimmed.is_empty() {
         return Vec::new();
+    }
+
+    // 0. WireGuard / AmneziaWG .conf INI
+    if let Some(wg) = parse_wireguard_conf(trimmed, source_id) {
+        return vec![wg];
     }
 
     // 1. JSON (Xray config, array of Xray configs, or JSON-formatted Clash/Mihomo config with "proxies")
@@ -1627,6 +1755,42 @@ mod tests {
         assert_eq!(nodes[0].name, "Same");
         assert_eq!(nodes[1].name, "Same (2)");
         assert_eq!(nodes[1].proxy["name"], "Same (2)");
+    }
+
+    #[test]
+    fn parses_amneziawg_conf_with_options() {
+        let conf = r#"
+[Interface]
+PrivateKey = PRIVKEY123
+Address = 10.8.0.2/32
+DNS = 1.1.1.1
+MTU = 1280
+Jc = 4
+Jmin = 40
+Jmax = 70
+S1 = 15
+S2 = 25
+H1 = 111
+H2 = 222
+H3 = 333
+H4 = 444
+
+[Peer]
+PublicKey = PUBKEY456
+PresharedKey = PSK789
+Endpoint = 198.51.100.10:51820
+AllowedIPs = 0.0.0.0/0
+"#;
+        let nodes = parse_import_text(conf, "manual");
+        assert_eq!(nodes.len(), 1);
+        let n = &nodes[0];
+        assert_eq!(n.protocol, "amneziawg");
+        assert_eq!(n.proxy["type"], "wireguard");
+        assert_eq!(n.proxy["ip"], "10.8.0.2");
+        assert_eq!(n.proxy["port"], 51820);
+        assert_eq!(n.proxy["pre-shared-key"], "PSK789");
+        assert_eq!(n.proxy["amnezia-wg-option"]["jc"], 4);
+        assert_eq!(n.proxy["amnezia-wg-option"]["h4"], 444);
     }
 
     #[test]

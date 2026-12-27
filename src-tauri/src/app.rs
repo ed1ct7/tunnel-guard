@@ -77,7 +77,9 @@ pub(crate) fn run() {
             commands::set_core_log_level,
             commands::clear_core_log,
             commands::clear_direct_history,
-            commands::mcp_command_path
+            commands::mcp_command_path,
+            commands::check_update,
+            commands::install_update
         ])
         .setup(|app| {
             tray::build_tray(app)?;

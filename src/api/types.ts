@@ -266,6 +266,20 @@ export type Outcome = {
   services: ServiceOutcome[];
 };
 
+export type UpdateInfo = {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  tag_name: string | null;
+  release_url: string;
+  notes: string;
+  published_at: string | null;
+  asset_name: string | null;
+  asset_url: string | null;
+  asset_size: number | null;
+  expected_sha256: string | null;
+};
+
 /** Payloads of the events the backend emits. */
 export type EventMap = {
   "guard-state": Status;
@@ -324,6 +338,11 @@ export type CommandMap = {
   clear_core_log: { args: undefined; result: null };
   clear_direct_history: { args: undefined; result: null };
   mcp_command_path: { args: undefined; result: string };
+  check_update: { args: undefined; result: UpdateInfo };
+  install_update: {
+    args: { assetUrl: string; assetName: string; expectedSha256: string | null };
+    result: string;
+  };
 };
 
 export type Command = keyof CommandMap;

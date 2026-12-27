@@ -159,4 +159,7 @@ export const api = {
   clearCoreLog: () => call("clear_core_log"),
   clearDirectHistory: () => call("clear_direct_history"),
   mcpCommandPath: () => call("mcp_command_path"),
+  checkUpdate: () => call("check_update"),
+  installUpdate: (assetUrl: string, assetName: string, expectedSha256: string | null) =>
+    call("install_update", { assetUrl, assetName, expectedSha256 }),
 };

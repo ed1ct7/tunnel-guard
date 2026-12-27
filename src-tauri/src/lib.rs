@@ -20,6 +20,7 @@ mod status;
 mod test_support;
 mod traffic;
 mod tray;
+mod updater;
 #[cfg(windows)]
 mod windows;
 

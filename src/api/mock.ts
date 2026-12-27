@@ -834,6 +834,23 @@ export class MockBackend {
     clear_direct_history: () => Promise.resolve(null),
     mcp_command_path: () =>
       Promise.resolve("C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\app\\guardctl.exe"),
+    check_update: () =>
+      Promise.resolve({
+        current_version: "0.6.0-preview.4",
+        latest_version: "0.7.0",
+        update_available: true,
+        tag_name: "v0.7.0",
+        release_url: "https://github.com/ed1ct7/tunnel-guard/releases",
+        notes: "TunDeck v0.7.0",
+        published_at: null,
+        asset_name: "TunDeck_0.7.0_x64-setup.exe",
+        asset_url:
+          "https://github.com/ed1ct7/tunnel-guard/releases/download/v0.7.0/TunDeck_0.7.0_x64-setup.exe",
+        asset_size: 8500000,
+        expected_sha256: null,
+      }),
+    install_update: () =>
+      Promise.resolve("C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\updates\\setup.exe"),
   };
 }
 

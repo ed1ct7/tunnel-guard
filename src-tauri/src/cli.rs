@@ -10,7 +10,7 @@ use crate::{
     status::{
         active_rules, apply_protection_headless, read_status, read_vpn_targets, Action, GuardState,
     },
-    traffic, Result,
+    traffic, updater, Result,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -83,6 +83,8 @@ enum Command {
     },
     /// Run the Model Context Protocol (MCP) stdio JSON-RPC server for AI agents.
     Mcp,
+    /// Check GitHub Releases for a newer TunDeck version.
+    UpdateCheck,
 }
 
 #[derive(Subcommand)]
@@ -468,6 +470,7 @@ fn execute(command: Command) -> Result<Value> {
             Ok(json!({ "log_level": load_settings()?.log_level }))
         }
         Command::Mcp => unreachable!("handled before execute"),
+        Command::UpdateCheck => Ok(json!({ "update": updater::check_update()? })),
     }
 }
 
