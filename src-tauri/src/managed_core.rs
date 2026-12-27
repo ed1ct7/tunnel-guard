@@ -112,19 +112,39 @@ fn candidate_mihomo_paths(settings: &Settings) -> Vec<PathBuf> {
     if !settings.core_path.trim().is_empty() {
         paths.push(PathBuf::from(settings.core_path.trim()));
     }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("core").join("mihomo.exe"));
+            paths.push(dir.join("mihomo.exe"));
+        }
+    }
     if !settings.client_path.trim().is_empty() {
         if let Some(dir) = Path::new(settings.client_path.trim()).parent() {
             paths.push(dir.join("bin").join("mihomo").join("mihomo.exe"));
         }
     }
-    paths.push(PathBuf::from(
-        r"C:\Secret\Apps\Network\v2rayN\bin\mihomo\mihomo.exe",
-    ));
+    #[cfg(windows)]
+    for running in crate::windows::running_images("v2rayN.exe")
+        .into_iter()
+        .flatten()
+    {
+        if let Some(dir) = running.parent() {
+            paths.push(dir.join("bin").join("mihomo").join("mihomo.exe"));
+        }
+    }
     if let Some(local) = env::var_os("LOCALAPPDATA") {
-        let local = PathBuf::from(local);
         paths.push(
-            local
+            PathBuf::from(local)
                 .join("Programs")
+                .join("v2rayN")
+                .join("bin")
+                .join("mihomo")
+                .join("mihomo.exe"),
+        );
+    }
+    if let Some(pf) = env::var_os("ProgramFiles") {
+        paths.push(
+            PathBuf::from(pf)
                 .join("v2rayN")
                 .join("bin")
                 .join("mihomo")
@@ -628,9 +648,15 @@ pub(crate) fn find_v2rayn_mixin(path_override: Option<&str>) -> Option<PathBuf> 
             }
         }
     }
-    candidates.push(PathBuf::from(
-        r"C:\Secret\Apps\Network\v2rayN\guiConfigs\Mixin.yaml",
-    ));
+    #[cfg(windows)]
+    for running in crate::windows::running_images("v2rayN.exe")
+        .into_iter()
+        .flatten()
+    {
+        if let Some(dir) = running.parent() {
+            candidates.push(dir.join("guiConfigs").join("Mixin.yaml"));
+        }
+    }
     if let Some(local) = env::var_os("LOCALAPPDATA") {
         candidates.push(
             PathBuf::from(local)
@@ -640,12 +666,20 @@ pub(crate) fn find_v2rayn_mixin(path_override: Option<&str>) -> Option<PathBuf> 
                 .join("Mixin.yaml"),
         );
     }
+    if let Some(pf) = env::var_os("ProgramFiles") {
+        candidates.push(
+            PathBuf::from(pf)
+                .join("v2rayN")
+                .join("guiConfigs")
+                .join("Mixin.yaml"),
+        );
+    }
     candidates.into_iter().find(|p| p.is_file())
 }
 
 /// Import `prepend-rules`, `tun.route-exclude-address`, `tun.stack`, and any
-/// custom YAML proxy profiles (e.g. `Server-4-Deadlock.yaml`) from `v2rayN`'s
-/// `guiConfigs/` directory into TunDeck's managed Mihomo configuration.
+/// custom YAML proxy profiles from `v2rayN`'s `guiConfigs/` directory into
+/// TunDeck's managed Mihomo configuration.
 pub(crate) fn import_v2rayn_mixin(path_override: Option<&str>) -> Result<MixinImportReport> {
     let mixin_path = find_v2rayn_mixin(path_override)
         .ok_or("Файл Mixin.yaml от v2rayN не найден. Укажи путь к Mixin.yaml вручную.")?;
@@ -726,7 +760,7 @@ pub(crate) fn import_v2rayn_mixin(path_override: Option<&str>) -> Result<MixinIm
         )
     };
 
-    // Also import any sibling custom Mihomo YAML configs (like Server-4-Deadlock.yaml)
+    // Also import any sibling custom Mihomo YAML profiles
     let mut added_nodes = 0usize;
     if let Some(gui_dir) = mixin_path.parent() {
         if let Ok(entries) = fs::read_dir(gui_dir) {
@@ -1029,7 +1063,7 @@ mod tests {
             &settings,
             &store,
             &[
-                "PROCESS-NAME,sunshine.exe,DIRECT\r".into(),
+                "PROCESS-NAME,example.exe,DIRECT\r".into(),
                 "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve".into(),
             ],
         )
@@ -1043,7 +1077,7 @@ mod tests {
         let proxy_group = &parsed["proxy-groups"][0]["proxies"];
         assert_eq!(proxy_group[0].as_str(), Some("AUTO"));
         let rules = parsed["rules"].as_sequence().unwrap();
-        assert_eq!(rules[0].as_str(), Some("PROCESS-NAME,sunshine.exe,DIRECT"));
+        assert_eq!(rules[0].as_str(), Some("PROCESS-NAME,example.exe,DIRECT"));
         let cidr_count = rules
             .iter()
             .filter(|v| v.as_str() == Some("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))

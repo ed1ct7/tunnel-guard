@@ -46,7 +46,16 @@ function splitFlagAndName(name: string): { flag: string | null; label: string } 
   if (lower.includes("finland") || lower.includes("helsinki")) return { flag: "🇫🇮", label: name };
   if (lower.includes("frankfurt") || lower.includes("germany")) return { flag: "🇩🇪", label: name };
   if (lower.includes("amsterdam") || lower.includes("netherlands")) return { flag: "🇳🇱", label: name };
-  if (lower.includes("server-4") || lower.includes("deadlock")) return { flag: "⚡", label: name };
+  if (lower.includes("estonia") || lower.includes("tallinn")) return { flag: "🇪🇪", label: name };
+  if (lower.includes("sweden") || lower.includes("stockholm")) return { flag: "🇸🇪", label: name };
+  if (lower.includes("united states") || lower.includes("usa")) return { flag: "🇺🇸", label: name };
+  if (lower.includes("uk") || lower.includes("london")) return { flag: "🇬🇧", label: name };
+  if (lower.includes("france") || lower.includes("paris")) return { flag: "🇫🇷", label: name };
+  if (lower.includes("poland") || lower.includes("warsaw")) return { flag: "🇵🇱", label: name };
+  if (lower.includes("switzerland") || lower.includes("zurich")) return { flag: "🇨🇭", label: name };
+  if (lower.includes("turkey") || lower.includes("istanbul")) return { flag: "🇹🇷", label: name };
+  if (lower.includes("singapore")) return { flag: "🇸🇬", label: name };
+  if (lower.includes("japan") || lower.includes("tokyo")) return { flag: "🇯🇵", label: name };
   return { flag: null, label: name };
 }
 
@@ -433,9 +442,11 @@ export function ProfilesPage() {
 
       {core && !core.installed_for_all_users && (
         <Banner tone="warn" title="Запуск из пользовательской папки — UAC для TUN и WFP заблокирован">
-          Windows и политика безопасности TunDeck запрещают повышать права из папки пользователя. Установи
-          свежий установщик <span className="mono">TunDeck_0.6.0-preview.4_x64-setup.exe</span> в{" "}
-          <span className="mono">Program Files\TunDeck</span>, чтобы запускать встроенный VPN и Kill Switch.
+          <p>
+            Политика безопасности Windows и TunDeck запрещает повышать права из папки пользователя. Установи
+            TunDeck через установщик в <span className="mono">Program Files\TunDeck</span>, чтобы запускать
+            встроенный VPN и Kill Switch.
+          </p>
         </Banner>
       )}
 
@@ -706,9 +717,8 @@ export function ProfilesPage() {
                   <strong>v2rayN / Mihomo (Mixin.yaml)</strong>
                 </div>
                 <p className="muted">
-                  Перенесёт правила обхода (Steam, Deadlock, CS2, Sunshine, Radmin, домены), стек gVisor,
-                  исключения TUN (<span className="mono">route-exclude-address</span>) и кастомные
-                  YAML-профили.
+                  Перенесёт пользовательские правила маршрутизации, стек TUN, исключения подсетей (
+                  <span className="mono">route-exclude-address</span>) и локальные YAML-профили из v2rayN.
                 </p>
                 <Button
                   size="sm"

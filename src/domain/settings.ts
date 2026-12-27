@@ -25,8 +25,8 @@ export const defaultSettings: Settings = {
 };
 
 export const tunStackLabels: Record<TunStack, string> = {
-  mixed: "Mixed (быстрый, системный TCP + gVisor UDP)",
-  gvisor: "gVisor (как в Mixin.yaml — стабильнее для игр / Deadlock)",
+  mixed: "Mixed (системный TCP + gVisor UDP)",
+  gvisor: "gVisor (стабильный UDP для игр и звонков)",
 };
 
 export const logLevelLabels: Record<CoreLogLevel, string> = {

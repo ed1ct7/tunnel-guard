@@ -356,9 +356,10 @@ export function ConnectionPage() {
                 <div className="detect-text">
                   <h3>Ядро Mihomo и Mixin.yaml</h3>
                   <p>
-                    Скопируй <span className="mono">mihomo.exe</span> /{" "}
-                    <span className="mono">wintun.dll</span> или перенеси готовые правила
-                    Steam/Deadlock/Sunshine и <span className="mono">route-exclude-address</span> из v2rayN.
+                    Скопирует <span className="mono">mihomo.exe</span> /{" "}
+                    <span className="mono">wintun.dll</span> в папку TunDeck или перенесёт правила
+                    маршрутизации и <span className="mono">route-exclude-address</span> из локального{" "}
+                    <span className="mono">Mixin.yaml</span>.
                   </p>
                 </div>
                 <div className="node-row-actions">
@@ -469,7 +470,7 @@ export function ConnectionPage() {
                       {...props}
                       className="mono"
                       value={settings.client_path}
-                      placeholder="C:\Secret\Apps\Network\v2rayN\v2rayN.exe"
+                      placeholder="C:\Tools\v2rayN\v2rayN.exe"
                       spellCheck={false}
                       autoComplete="off"
                       disabled={locked}
@@ -606,14 +607,16 @@ export function ConnectionPage() {
                     disabled={locked}
                     onChange={(event) => edit({ bypass_lan_direct: event.target.checked })}
                   />
-                  <span>Пускать локальные сети и Radmin VPN (192.168 / 10 / 26.x) напрямую</span>
+                  <span>
+                    Пускать локальные и виртуальные LAN-подсети (192.168 / 10 / 172.16 / 26.x) напрямую
+                  </span>
                 </label>
                 <div className="exclude-summary-row">
                   <span className="muted">
                     Исключения TUN (<span className="mono">route-exclude-address</span>):{" "}
                     <strong>{settings.route_exclude_addresses.length}</strong> подсетей
                     {settings.route_exclude_addresses.length > 0
-                      ? " (включая релеи Valve/Steam/Deadlock)"
+                      ? " (импортированы из Mixin.yaml)"
                       : " (только базовые LAN)"}
                   </span>
                   {settings.route_exclude_addresses.length > 0 && !locked && (

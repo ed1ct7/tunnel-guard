@@ -770,7 +770,7 @@ export class MockBackend {
         proxy_port: this.world.settings.proxy_port,
         adapter: this.world.settings.adapter,
         core_installed: true,
-        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        core_path: "C:\\Users\\User\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
         installed_for_all_users: true,
@@ -779,9 +779,9 @@ export class MockBackend {
       }),
     managed_core_provision: () =>
       Promise.resolve({
-        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        core_path: "C:\\Users\\User\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         copied_wintun: true,
-        source: "C:\\Secret\\Apps\\Network\\v2rayN\\bin\\mihomo\\mihomo.exe",
+        source: "C:\\Tools\\v2rayN\\bin\\mihomo\\mihomo.exe",
       }),
     managed_core_start: () => {
       this.world.coreRunning = true;
@@ -793,7 +793,7 @@ export class MockBackend {
         proxy_port: this.world.settings.proxy_port,
         adapter: this.world.settings.adapter,
         core_installed: true,
-        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        core_path: "C:\\Users\\User\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
         installed_for_all_users: true,
@@ -811,7 +811,7 @@ export class MockBackend {
         proxy_port: this.world.settings.proxy_port,
         adapter: this.world.settings.adapter,
         core_installed: true,
-        core_path: "C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
+        core_path: "C:\\Users\\User\\AppData\\Local\\TunnelGuard\\core\\mihomo.exe",
         node_count: servers.length,
         last_error: null,
         installed_for_all_users: true,
@@ -821,9 +821,9 @@ export class MockBackend {
     },
     managed_core_import_mixin: () =>
       Promise.resolve({
-        source_path: "C:\\Secret\\Apps\\Network\\v2rayN\\guiConfigs\\Mixin.yaml",
-        added_rules: 23,
-        route_exclude_count: 147,
+        source_path: "C:\\Tools\\v2rayN\\guiConfigs\\Mixin.yaml",
+        added_rules: 12,
+        route_exclude_count: 24,
         added_nodes: 2,
         tun_stack: "gvisor",
       }),
@@ -877,8 +877,7 @@ export class MockBackend {
     },
     clear_core_log: () => Promise.resolve(null),
     clear_direct_history: () => Promise.resolve(null),
-    mcp_command_path: () =>
-      Promise.resolve("C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\app\\guardctl.exe"),
+    mcp_command_path: () => Promise.resolve("C:\\Program Files\\TunDeck\\guardctl.exe"),
     check_update: () =>
       Promise.resolve({
         current_version: "0.6.0-preview.4",
@@ -894,8 +893,7 @@ export class MockBackend {
         asset_size: 8500000,
         expected_sha256: null,
       }),
-    install_update: () =>
-      Promise.resolve("C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\updates\\setup.exe"),
+    install_update: () => Promise.resolve("C:\\Users\\User\\AppData\\Local\\TunnelGuard\\updates\\setup.exe"),
   };
 }
 
