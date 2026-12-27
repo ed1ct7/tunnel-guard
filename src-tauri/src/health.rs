@@ -466,8 +466,8 @@ pub(crate) fn run_health_check(include_speed: bool) -> Result<HealthReport> {
             probe_http(
                 "ru_direct",
                 "РФ напрямую (ya.ru)",
-                "https://ya.ru/generate_204",
-                &[204, 200, 301, 302],
+                "https://ya.ru/robots.txt",
+                &[200, 301, 302],
                 &[],
             )
         });
