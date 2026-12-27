@@ -1,9 +1,12 @@
 use crate::{
     core_rules,
     diagnose::diagnose,
-    managed_core, profiles,
+    health, managed_core, mcp, profiles,
     rules::{config_snapshot, edit_rules, load_rules, upsert_rule, ConfigSnapshot, DIRECT_DEFAULT},
-    settings::{edit_settings, load_settings, open_client, CoreMode, DnsMode, ProtectionBackend},
+    settings::{
+        edit_settings, load_settings, open_client, CoreLogLevel, CoreMode, DnsMode,
+        ProtectionBackend,
+    },
     status::{active_rules, apply_protection_headless, read_status, read_vpn_targets, Action},
     traffic, Result,
 };
@@ -64,6 +67,20 @@ enum Command {
     },
     /// Live connections, direct-exit count, and core error logs.
     Traffic,
+    /// Run a real-world VPN connectivity, service reachability, and leak check.
+    Health {
+        #[arg(long)]
+        speed: bool,
+    },
+    /// Change Mihomo log level on the fly or clear core.log.
+    Log {
+        #[arg(long, value_enum)]
+        level: Option<CoreLogLevel>,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Run the Model Context Protocol (MCP) stdio JSON-RPC server for AI agents.
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -427,11 +444,26 @@ fn execute(command: Command) -> Result<Value> {
             }
         },
         Command::Traffic => Ok(json!({ "traffic": traffic::snapshot()? })),
+        Command::Health { speed } => Ok(json!({ "health": health::run_health_check(speed)? })),
+        Command::Log { level, clear } => {
+            if let Some(lvl) = level {
+                managed_core::set_log_level(lvl)?;
+            }
+            if clear {
+                managed_core::clear_log()?;
+            }
+            Ok(json!({ "log_level": load_settings()?.log_level }))
+        }
+        Command::Mcp => unreachable!("handled before execute"),
     }
 }
 
 pub fn run() -> i32 {
-    match execute(Cli::parse().command) {
+    let parsed = Cli::parse();
+    if matches!(parsed.command, Command::Mcp) {
+        return mcp::run_stdio();
+    }
+    match execute(parsed.command) {
         Ok(mut data) => {
             let complete = data.get("partial").and_then(Value::as_bool) != Some(true);
             data["ok"] = Value::Bool(complete);

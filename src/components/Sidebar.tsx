@@ -64,7 +64,7 @@ export function Sidebar({ page, onNavigate, status, view, run, badges }: Sidebar
     <aside className="sidebar">
       <div className="brand">
         <ShieldHalf className="brand-mark" size={22} aria-hidden />
-        <span>Tunnel Guard</span>
+        <span>TunDeck</span>
       </div>
       <button
         type="button"

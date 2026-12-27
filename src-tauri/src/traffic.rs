@@ -1,10 +1,24 @@
 //! Live traffic monitor: active Mihomo connections, direct-internet exit radar,
-//! connection termination, and structured error/warning log feed.
+//! persistent ring-buffer history of transient direct exits, top-process
+//! bandwidth stats, connection termination, and structured error/warning logs.
 
-use crate::{http, managed_core, settings::load_settings, status::now_ms, Result};
+use crate::{
+    http, managed_core,
+    settings::{load_settings, CoreLogLevel},
+    status::now_ms,
+    Result,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs;
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    io::{Read, Seek, SeekFrom},
+    sync::Mutex,
+};
+
+const MAX_LOG_READ_BYTES: u64 = 128 * 1024;
+const MAX_DIRECT_HISTORY: usize = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +48,28 @@ pub(crate) struct LiveConnection {
     pub start: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DirectExitRecord {
+    pub key: String,
+    pub process: String,
+    pub host: String,
+    pub destination_ip: String,
+    pub destination_port: String,
+    pub rule: String,
+    pub hits: u32,
+    pub first_seen: u64,
+    pub last_seen: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProcessTraffic {
+    pub process: String,
+    pub connections: usize,
+    pub direct_count: usize,
+    pub upload: u64,
+    pub download: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LogLevel {
@@ -58,10 +94,103 @@ pub(crate) struct TrafficSnapshot {
     pub direct_internet_count: usize,
     pub proxy_count: usize,
     pub reject_count: usize,
+    pub direct_history: Vec<DirectExitRecord>,
+    pub top_processes: Vec<ProcessTraffic>,
     pub logs: Vec<CoreLogEntry>,
     pub error_count: usize,
     pub warn_count: usize,
+    pub log_level: CoreLogLevel,
+    pub log_file_bytes: u64,
     pub checked_at: u64,
+}
+
+static DIRECT_HISTORY: Mutex<Option<VecDeque<DirectExitRecord>>> = Mutex::new(None);
+
+fn record_direct_exits(connections: &[LiveConnection], now: u64) -> Vec<DirectExitRecord> {
+    let mut guard = DIRECT_HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+    let ring = guard.get_or_insert_with(VecDeque::new);
+
+    for conn in connections.iter().filter(|c| c.direct_internet) {
+        let dest = if !conn.host.is_empty() {
+            conn.host.as_str()
+        } else {
+            conn.destination_ip.as_str()
+        };
+        let key = format!(
+            "{}|{}|{}",
+            conn.process.to_lowercase(),
+            dest.to_lowercase(),
+            conn.destination_port
+        );
+        if let Some(pos) = ring.iter().position(|r| r.key == key) {
+            if let Some(mut rec) = ring.remove(pos) {
+                rec.last_seen = now;
+                rec.hits = rec.hits.saturating_add(1);
+                if !conn.rule.is_empty() {
+                    rec.rule = conn.rule.clone();
+                }
+                ring.push_front(rec);
+            }
+        } else {
+            ring.push_front(DirectExitRecord {
+                key,
+                process: conn.process.clone(),
+                host: conn.host.clone(),
+                destination_ip: conn.destination_ip.clone(),
+                destination_port: conn.destination_port.clone(),
+                rule: conn.rule.clone(),
+                hits: 1,
+                first_seen: now,
+                last_seen: now,
+            });
+            while ring.len() > MAX_DIRECT_HISTORY {
+                ring.pop_back();
+            }
+        }
+    }
+
+    ring.iter().cloned().collect()
+}
+
+pub(crate) fn clear_direct_history() {
+    let mut guard = DIRECT_HISTORY.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(ring) = guard.as_mut() {
+        ring.clear();
+    }
+}
+
+fn aggregate_top_processes(connections: &[LiveConnection]) -> Vec<ProcessTraffic> {
+    let mut map: HashMap<String, ProcessTraffic> = HashMap::new();
+    for c in connections {
+        let name = if c.process.trim().is_empty() {
+            "system".to_owned()
+        } else {
+            c.process.clone()
+        };
+        let entry = map
+            .entry(name.to_lowercase())
+            .or_insert_with(|| ProcessTraffic {
+                process: name,
+                connections: 0,
+                direct_count: 0,
+                upload: 0,
+                download: 0,
+            });
+        entry.connections += 1;
+        if c.direct_internet {
+            entry.direct_count += 1;
+        }
+        entry.upload = entry.upload.saturating_add(c.upload);
+        entry.download = entry.download.saturating_add(c.download);
+    }
+    let mut list: Vec<ProcessTraffic> = map.into_values().collect();
+    list.sort_by(|a, b| {
+        (b.upload + b.download)
+            .cmp(&(a.upload + a.download))
+            .then_with(|| b.connections.cmp(&a.connections))
+    });
+    list.truncate(10);
+    list
 }
 
 pub(crate) fn is_private_ip(ip: &str) -> bool {
@@ -74,9 +203,9 @@ pub(crate) fn is_private_ip(ip: &str) -> bool {
         return v4.is_loopback()
             || v4.is_private()
             || v4.is_link_local()
-            || (a == 26) // Radmin VPN
-            || (a == 100 && (64..=127).contains(&b)) // CGNAT / Tailscale
-            || (a == 198 && (18..=19).contains(&b)); // Fake-IP range
+            || (a == 26)
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 198 && (18..=19).contains(&b));
     }
     if let Ok(v6) = trimmed.parse::<std::net::Ipv6Addr>() {
         return v6.is_loopback()
@@ -173,8 +302,7 @@ pub(crate) fn parse_connections(payload: &Value) -> (u64, u64, Vec<LiveConnectio
                 .unwrap_or_default();
             let route_kind = classify_route(&chains);
             let is_lan = (host.is_empty() && is_private_ip(&dst_ip))
-                || (!host.is_empty() && is_local_host(&host))
-                || (!dst_ip.is_empty() && is_private_ip(&dst_ip) && host.is_empty());
+                || (!host.is_empty() && is_local_host(&host));
             let direct_internet = route_kind == ConnectionRouteKind::Direct && !is_lan;
 
             list.push(LiveConnection {
@@ -201,7 +329,6 @@ pub(crate) fn parse_connections(payload: &Value) -> (u64, u64, Vec<LiveConnectio
         }
     }
 
-    // Sort direct internet exits first, then by traffic volume descending
     list.sort_by(|a, b| {
         b.direct_internet
             .cmp(&a.direct_internet)
@@ -232,7 +359,6 @@ pub(crate) fn parse_log_line(line: &str) -> Option<CoreLogEntry> {
         LogLevel::Info
     };
 
-    // Extract time="..." and msg="..." if logfmt style
     let time = extract_field(trimmed, "time=").unwrap_or_default();
     let msg = extract_field(trimmed, "msg=").unwrap_or_else(|| trimmed.to_owned());
 
@@ -267,13 +393,23 @@ fn extract_field(line: &str, key: &str) -> Option<String> {
     }
 }
 
-fn read_recent_logs(max_entries: usize) -> Vec<CoreLogEntry> {
+/// Tail-read up to `MAX_LOG_READ_BYTES` from `core.log` so log reads stay O(1).
+fn read_recent_logs(max_entries: usize) -> (Vec<CoreLogEntry>, u64) {
     let Ok(path) = managed_core::log_path() else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
-    let Ok(content) = fs::read_to_string(path) else {
-        return Vec::new();
+    let Ok(mut file) = fs::File::open(&path) else {
+        return (Vec::new(), 0);
     };
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if size > MAX_LOG_READ_BYTES {
+        let _ = file.seek(SeekFrom::End(-(MAX_LOG_READ_BYTES as i64)));
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return (Vec::new(), size);
+    }
+    let content = String::from_utf8_lossy(&buf);
     let mut entries: Vec<CoreLogEntry> = content
         .lines()
         .rev()
@@ -281,13 +417,14 @@ fn read_recent_logs(max_entries: usize) -> Vec<CoreLogEntry> {
         .take(max_entries)
         .collect();
     entries.reverse();
-    entries
+    (entries, size)
 }
 
 pub(crate) fn snapshot() -> Result<TrafficSnapshot> {
     let settings = load_settings()?;
     let port = managed_core::active_controller_port(&settings);
     let secret = managed_core::active_controller_secret(&settings);
+    let now = now_ms();
 
     let (controller_reachable, upload_total, download_total, connections) = match port {
         Some(p) => match http::get_json(p, "/connections", secret.as_deref()) {
@@ -310,7 +447,19 @@ pub(crate) fn snapshot() -> Result<TrafficSnapshot> {
         .filter(|c| c.route_kind == ConnectionRouteKind::Reject)
         .count();
 
-    let logs = read_recent_logs(200);
+    let direct_history = record_direct_exits(&connections, now);
+    let top_processes = aggregate_top_processes(&connections);
+
+    let (logs, log_file_bytes) = if settings.log_level == CoreLogLevel::Silent {
+        let size = managed_core::log_path()
+            .ok()
+            .and_then(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        (Vec::new(), size)
+    } else {
+        read_recent_logs(200)
+    };
     let error_count = logs.iter().filter(|l| l.level == LogLevel::Error).count();
     let warn_count = logs.iter().filter(|l| l.level == LogLevel::Warn).count();
 
@@ -322,10 +471,14 @@ pub(crate) fn snapshot() -> Result<TrafficSnapshot> {
         direct_internet_count,
         proxy_count,
         reject_count,
+        direct_history,
+        top_processes,
         logs,
         error_count,
         warn_count,
-        checked_at: now_ms(),
+        log_level: settings.log_level,
+        log_file_bytes,
+        checked_at: now,
     })
 }
 
@@ -419,17 +572,18 @@ mod tests {
         assert_eq!(up, 1000);
         assert_eq!(down, 5000);
         assert_eq!(conns.len(), 3);
-        // Direct internet exit sorts first
         assert_eq!(conns[0].id, "c1");
         assert!(conns[0].direct_internet);
         assert_eq!(conns[0].route_kind, ConnectionRouteKind::Direct);
-        // Proxy sorts above LAN
         assert_eq!(conns[1].id, "c3");
         assert!(!conns[1].direct_internet);
         assert_eq!(conns[1].route_kind, ConnectionRouteKind::Proxy);
-        // Private IP is DIRECT but NOT direct_internet
         assert_eq!(conns[2].id, "c2");
         assert!(!conns[2].direct_internet);
+
+        let top = aggregate_top_processes(&conns);
+        assert_eq!(top[0].process, "codex.exe");
+        assert_eq!(top[0].download, 4000);
     }
 
     #[test]

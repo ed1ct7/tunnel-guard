@@ -154,4 +154,9 @@ export const api = {
   trafficCloseAll: () => call("traffic_close_all"),
   trafficQuickRoute: (kind: string, value: string, target: string) =>
     call("traffic_quick_route", { kind, value, target }),
+  healthCheck: (includeSpeed: boolean) => call("health_check", { includeSpeed }),
+  setCoreLogLevel: (level: Settings["log_level"]) => call("set_core_log_level", { level }),
+  clearCoreLog: () => call("clear_core_log"),
+  clearDirectHistory: () => call("clear_direct_history"),
+  mcpCommandPath: () => call("mcp_command_path"),
 };

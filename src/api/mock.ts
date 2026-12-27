@@ -791,14 +791,49 @@ export class MockBackend {
         direct_internet_count: 0,
         proxy_count: 0,
         reject_count: 0,
+        direct_history: [],
+        top_processes: [],
         logs: [],
         error_count: 0,
         warn_count: 0,
+        log_level: this.world.settings.log_level,
+        log_file_bytes: 0,
         checked_at: Date.now(),
       }),
     traffic_close_connection: () => Promise.resolve(null),
     traffic_close_all: () => Promise.resolve(null),
     traffic_quick_route: () => Promise.resolve([...this.world.rules]),
+    health_check: () =>
+      Promise.resolve({
+        checked_at: Date.now(),
+        system_egress: {
+          ip: "185.10.20.30",
+          country: "Estonia",
+          country_code: "EE",
+          city: "Tallinn",
+          isp: "Example Network",
+        },
+        proxy_ip: "185.10.20.30",
+        ip_matches: true,
+        cloudflare_loc: "EE",
+        cloudflare_colo: "TLL",
+        dns_status: "ok" as const,
+        dns_detail: "Чистый DoH + Fake-IP активен",
+        ipv6_leak: false,
+        ipv6_detail: "Утечки IPv6 нет",
+        services: [],
+        download_mbps: 94.2,
+        speed_detail: "94.2 Мбит/с (2 МБ за 0.17 с)",
+      }),
+    set_core_log_level: (args) => {
+      const level = (args as { level: Settings["log_level"] }).level;
+      this.world.settings = { ...this.world.settings, log_level: level };
+      return Promise.resolve(level);
+    },
+    clear_core_log: () => Promise.resolve(null),
+    clear_direct_history: () => Promise.resolve(null),
+    mcp_command_path: () =>
+      Promise.resolve("C:\\Users\\Admin\\AppData\\Local\\TunnelGuard\\app\\guardctl.exe"),
   };
 }
 

@@ -143,6 +143,24 @@ pub(crate) fn put_json(
     check_status(response.status().as_u16())
 }
 
+pub(crate) fn patch_json(
+    port: u16,
+    path: &str,
+    payload: &serde_json::Value,
+    secret: Option<&str>,
+) -> HttpResult<()> {
+    let url = loopback_url(port, path)?;
+    let body = serde_json::to_string(payload).map_err(|_| ControllerError::BadRequest)?;
+    let mut request = agent(READ_TIMEOUT)
+        .patch(&url)
+        .header("Content-Type", "application/json");
+    if let Some(value) = bearer(secret) {
+        request = request.header("Authorization", value);
+    }
+    let response = request.send(body).map_err(map_error)?;
+    check_status(response.status().as_u16())
+}
+
 pub(crate) fn delete(port: u16, path: &str, secret: Option<&str>) -> HttpResult<()> {
     let url = loopback_url(port, path)?;
     let mut request = agent(READ_TIMEOUT).delete(&url);

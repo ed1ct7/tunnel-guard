@@ -1,4 +1,4 @@
-import type { CoreMode, DnsMode, GuardState, ProtectionBackend, Settings } from "../api/types";
+import type { CoreLogLevel, CoreMode, DnsMode, GuardState, ProtectionBackend, Settings } from "../api/types";
 
 export const defaultSettings: Settings = {
   client_path: "",
@@ -11,6 +11,15 @@ export const defaultSettings: Settings = {
   dns_mode: "clean_doh",
   bypass_ru_direct: true,
   bypass_lan_direct: true,
+  log_level: "warning",
+};
+
+export const logLevelLabels: Record<CoreLogLevel, string> = {
+  silent: "Выкл (макс. скорость, без записи в лог)",
+  error: "Только ошибки",
+  warning: "Предупреждения и ошибки",
+  info: "Подробно (info)",
+  debug: "Отладка (debug)",
 };
 
 export const protectionBackendLabels: Record<ProtectionBackend, string> = {
@@ -80,7 +89,8 @@ export function sameSettings(left: Settings, right: Settings) {
     left.controller_port === right.controller_port &&
     left.dns_mode === right.dns_mode &&
     left.bypass_ru_direct === right.bypass_ru_direct &&
-    left.bypass_lan_direct === right.bypass_lan_direct
+    left.bypass_lan_direct === right.bypass_lan_direct &&
+    left.log_level === right.log_level
   );
 }
 

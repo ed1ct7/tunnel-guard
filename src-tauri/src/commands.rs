@@ -2,11 +2,12 @@ use crate::{
     core_rules::{self, CoreRulesState},
     detect::{self, ClientDetection},
     diagnose::{self, Diagnosis},
+    health::{self, HealthReport},
     managed_core::{self, ManagedCoreStatus, ProvisionResult},
     monitor,
     profiles::{self, ImportReport, ProfilesView},
     rules::{self, ConfigSnapshot},
-    settings::{self, CoreMode, Settings},
+    settings::{self, CoreLogLevel, CoreMode, Settings},
     status::{self, Action, Status},
     traffic::{self, TrafficSnapshot},
     Result,
@@ -318,4 +319,37 @@ pub(crate) async fn traffic_quick_route(
         Ok(saved)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn health_check(include_speed: bool) -> Result<HealthReport> {
+    blocking(move || health::run_health_check(include_speed)).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_core_log_level(level: CoreLogLevel) -> Result<CoreLogLevel> {
+    blocking(move || managed_core::set_log_level(level)).await
+}
+
+#[tauri::command]
+pub(crate) async fn clear_core_log() -> Result<()> {
+    blocking(managed_core::clear_log).await
+}
+
+#[tauri::command]
+pub(crate) async fn clear_direct_history() -> Result<()> {
+    blocking(|| {
+        traffic::clear_direct_history();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) fn mcp_command_path() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("guardctl.exe")))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "guardctl.exe".into())
 }

@@ -1,5 +1,5 @@
-import { FolderOpen, RefreshCw, Save, ScanSearch, Undo2, Wrench } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Copy, FolderOpen, RefreshCw, Save, ScanSearch, Undo2, Wrench } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useApp } from "../AppContext";
 import { api, errorText } from "../api/backend";
 import type { CheckId, CoreMode, DnsMode, Settings } from "../api/types";
@@ -38,6 +38,36 @@ export function ConnectionPage() {
   const [detectError, setDetectError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
+  const [mcpPath, setMcpPath] = useState("guardctl.exe");
+
+  useEffect(() => {
+    api
+      .mcpCommandPath()
+      .then(setMcpPath)
+      .catch(() => undefined);
+  }, []);
+
+  const mcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        tundeck: {
+          command: mcpPath,
+          args: ["mcp"],
+        },
+      },
+    },
+    null,
+    2,
+  );
+
+  async function copyMcpConfig() {
+    try {
+      await navigator.clipboard.writeText(mcpSnippet);
+      toasts.push({ tone: "success", text: "Конфиг MCP скопирован в буфер обмена." });
+    } catch {
+      toasts.push({ tone: "error", text: "Не удалось скопировать в буфер." });
+    }
+  }
 
   const isManaged = settings.core_mode === "managed_mihomo";
 
@@ -499,6 +529,23 @@ export function ConnectionPage() {
             : undefined
         }
       />
+
+      <section className="panel mcp-panel">
+        <div className="core-control-head">
+          <div>
+            <h2>MCP-сервер для AI-агентов</h2>
+            <p className="muted">
+              Подключи этот локальный stdio MCP-сервер в Codex, Antigravity, Claude Code или Cursor — агент
+              сможет проверять VPN, переключать серверы, править маршрутизацию и читать логи ошибок (без
+              доступа к секретам ключей).
+            </p>
+          </div>
+          <Button size="sm" icon={Copy} onClick={() => void copyMcpConfig()}>
+            Скопировать MCP JSON
+          </Button>
+        </div>
+        <pre className="mcp-code mono">{mcpSnippet}</pre>
+      </section>
     </div>
   );
 }

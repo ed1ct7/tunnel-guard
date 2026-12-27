@@ -31,6 +31,29 @@ pub(crate) enum DnsMode {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CoreLogLevel {
+    Silent,
+    Error,
+    #[default]
+    Warning,
+    Info,
+    Debug,
+}
+
+impl CoreLogLevel {
+    pub(crate) fn as_mihomo_str(self) -> &'static str {
+        match self {
+            Self::Silent => "silent",
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+}
+
 fn default_controller_port() -> u16 {
     19090
 }
@@ -58,6 +81,8 @@ pub(crate) struct Settings {
     pub bypass_ru_direct: bool,
     #[serde(default = "default_true")]
     pub bypass_lan_direct: bool,
+    #[serde(default)]
+    pub log_level: CoreLogLevel,
 }
 
 impl Default for Settings {
@@ -73,6 +98,7 @@ impl Default for Settings {
             dns_mode: DnsMode::default(),
             bypass_ru_direct: true,
             bypass_lan_direct: true,
+            log_level: CoreLogLevel::default(),
         }
     }
 }

@@ -29,17 +29,17 @@ pub(crate) fn update_tray(app: &AppHandle, status: &Status) {
         if let Ok(icon) = Image::from_bytes(icon) {
             let _ = tray.set_icon(Some(icon));
         }
-        let _ = tray.set_tooltip(Some(format!("Tunnel Guard · {label}")));
+        let _ = tray.set_tooltip(Some(format!("TunDeck · {label}")));
     }
 }
 
 pub(crate) fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Открыть Tunnel Guard", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Открыть TunDeck", true, None::<&str>)?;
     let exit = MenuItem::with_id(app, "exit", "Закрыть панель", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &exit])?;
     TrayIconBuilder::with_id("guard")
         .icon(Image::from_bytes(ICON_OFF)?)
-        .tooltip("Tunnel Guard · проверяем состояние")
+        .tooltip("TunDeck · проверяем состояние")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

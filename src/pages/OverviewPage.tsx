@@ -1,6 +1,7 @@
 import { useApp } from "../AppContext";
 import { Checklist } from "../components/Checklist";
 import { CoreFacts } from "../components/CoreFacts";
+import { HealthCheckPanel } from "../components/HealthCheckPanel";
 import { StatusHero } from "../components/StatusHero";
 import type { CheckFixLink } from "../domain/checks";
 import { isConnectionConfigured } from "../domain/settings";
@@ -36,6 +37,7 @@ export function OverviewPage() {
         progressVisible={protection.dialogOpen}
         onShowProgress={protection.showDialog}
       />
+      <HealthCheckPanel />
       <div className="overview-grid">
         <Checklist
           title="Готовность к защите"

@@ -72,7 +72,12 @@ pub(crate) fn run() {
             commands::traffic_snapshot,
             commands::traffic_close_connection,
             commands::traffic_close_all,
-            commands::traffic_quick_route
+            commands::traffic_quick_route,
+            commands::health_check,
+            commands::set_core_log_level,
+            commands::clear_core_log,
+            commands::clear_direct_history,
+            commands::mcp_command_path
         ])
         .setup(|app| {
             tray::build_tray(app)?;

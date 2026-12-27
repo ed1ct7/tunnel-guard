@@ -7,6 +7,7 @@ export type GuardState =
 export type ProtectionBackend = "group_policy" | "wfp";
 export type CoreMode = "external_v2rayn" | "managed_mihomo";
 export type DnsMode = "clean_doh" | "system";
+export type CoreLogLevel = "silent" | "error" | "warning" | "info" | "debug";
 
 export type Status = {
   state: GuardState;
@@ -27,6 +28,7 @@ export type Settings = {
   dns_mode: DnsMode;
   bypass_ru_direct: boolean;
   bypass_lan_direct: boolean;
+  log_level: CoreLogLevel;
 };
 
 export type SubscriptionSummary = {
@@ -100,6 +102,26 @@ export type LiveConnection = {
   start: string;
 };
 
+export type DirectExitRecord = {
+  key: string;
+  process: string;
+  host: string;
+  destination_ip: string;
+  destination_port: string;
+  rule: string;
+  hits: number;
+  first_seen: number;
+  last_seen: number;
+};
+
+export type ProcessTraffic = {
+  process: string;
+  connections: number;
+  direct_count: number;
+  upload: number;
+  download: number;
+};
+
 export type LogLevel = "error" | "warn" | "info";
 
 export type CoreLogEntry = {
@@ -116,10 +138,49 @@ export type TrafficSnapshot = {
   direct_internet_count: number;
   proxy_count: number;
   reject_count: number;
+  direct_history: DirectExitRecord[];
+  top_processes: ProcessTraffic[];
   logs: CoreLogEntry[];
   error_count: number;
   warn_count: number;
+  log_level: CoreLogLevel;
+  log_file_bytes: number;
   checked_at: number;
+};
+
+export type ProbeStatus = "ok" | "warn" | "fail";
+
+export type ServiceProbe = {
+  id: string;
+  label: string;
+  status: ProbeStatus;
+  http_code: number;
+  latency_ms: number;
+  detail: string;
+};
+
+export type EgressGeo = {
+  ip: string;
+  country: string | null;
+  country_code: string | null;
+  city: string | null;
+  isp: string | null;
+};
+
+export type HealthReport = {
+  checked_at: number;
+  system_egress: EgressGeo | null;
+  proxy_ip: string | null;
+  ip_matches: boolean | null;
+  cloudflare_loc: string | null;
+  cloudflare_colo: string | null;
+  dns_status: ProbeStatus;
+  dns_detail: string;
+  ipv6_leak: boolean;
+  ipv6_detail: string;
+  services: ServiceProbe[];
+  download_mbps: number | null;
+  speed_detail: string | null;
 };
 export type ConfigSnapshot = { settings: Settings; rules: string[] | null };
 
@@ -254,6 +315,11 @@ export type CommandMap = {
   traffic_close_connection: { args: { id: string }; result: null };
   traffic_close_all: { args: undefined; result: null };
   traffic_quick_route: { args: { kind: string; value: string; target: string }; result: string[] };
+  health_check: { args: { includeSpeed: boolean }; result: HealthReport };
+  set_core_log_level: { args: { level: CoreLogLevel }; result: CoreLogLevel };
+  clear_core_log: { args: undefined; result: null };
+  clear_direct_history: { args: undefined; result: null };
+  mcp_command_path: { args: undefined; result: string };
 };
 
 export type Command = keyof CommandMap;

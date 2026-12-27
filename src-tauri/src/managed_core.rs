@@ -7,7 +7,7 @@ use crate::{
     rules::DIRECT_DEFAULT,
     settings::{
         atomic_write, core_exe_path, load_settings, lock_config, managed_core_default_path,
-        storage, CoreMode, DnsMode, Settings,
+        storage, CoreLogLevel, CoreMode, DnsMode, Settings,
     },
     Result,
 };
@@ -317,7 +317,7 @@ pub(crate) fn build_config_yaml(
         "allow-lan": false,
         "bind-address": "127.0.0.1",
         "mode": "rule",
-        "log-level": "info",
+        "log-level": settings.log_level.as_mihomo_str(),
         "ipv6": false,
         "unified-delay": true,
         "tcp-concurrent": true,
@@ -382,6 +382,41 @@ pub(crate) fn reload_runtime_config() -> Result<bool> {
         Err(http::ControllerError::Unreachable) => Ok(false),
         Err(err) => Err(err.message()),
     }
+}
+
+/// Change Mihomo log level on the fly (`silent`/`error`/`warning`/`info`/`debug`)
+/// without restarting the core or disabling protection.
+pub(crate) fn set_log_level(level: CoreLogLevel) -> Result<CoreLogLevel> {
+    let _lock = lock_config()?;
+    let mut settings = load_settings()?;
+    settings.log_level = level;
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+    atomic_write(&storage()?.join("settings.json"), &bytes)?;
+    if settings.core_mode == CoreMode::ManagedMihomo {
+        let _ = write_runtime_config();
+    }
+    if let Some(port) = active_controller_port(&settings) {
+        let secret = active_controller_secret(&settings);
+        let _ = http::patch_json(
+            port,
+            "/configs",
+            &json!({ "log-level": level.as_mihomo_str() }),
+            secret.as_deref(),
+        );
+    }
+    Ok(level)
+}
+
+/// Truncate `runtime/core.log` cleanly to free disk space.
+pub(crate) fn clear_log() -> Result<()> {
+    let path = log_path()?;
+    if path.exists() {
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path);
+    }
+    Ok(())
 }
 
 /// Instant active-node switch via `PUT /proxies/PROXY` (plus persisted in `profiles.json`).
