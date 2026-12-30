@@ -1,5 +1,6 @@
 # Node / Vite
 node_modules/
+.wskit-design-cache/
 dist/
 
 # Tauri / Rust

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "quality": "auto",
+  "sourceRoots": ["src", "src-tauri/src"],
+  "contracts": [],
+  "cacheDir": ".wskit-design-cache",
+  "allowNativeControls": false
+}
