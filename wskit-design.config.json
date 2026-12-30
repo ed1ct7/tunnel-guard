@@ -1,8 +1,11 @@
 {
   "version": 1,
   "quality": "auto",
-  "sourceRoots": ["src", "src-tauri/src"],
-  "contracts": [],
-  "cacheDir": ".wskit-design-cache",
-  "allowNativeControls": false
+  "sourceRoots": ["src"],
+  "aliasRoot": "src",
+  "contracts": ["ux-contracts"],
+  "requireScreenContract": true,
+  "existingToolkit": true,
+  "controlRoots": ["src/components/Button.tsx", "src/styles/tokens.css", "src/styles/components.css"],
+  "cacheDir": ".wskit-design-cache"
 }

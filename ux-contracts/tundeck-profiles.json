@@ -1,0 +1,173 @@
+{
+  "version": 1,
+  "screen": "tundeck/profiles",
+  "job": "Выбрать рабочий VPN-сервер и подключиться без понимания внутренней архитектуры клиента.",
+  "primaryAction": "connect",
+  "modes": [
+    {
+      "id": "managed",
+      "label": "Встроенный клиент",
+      "purpose": "TunDeck сам выбирает и запускает сервер.",
+      "availableActions": ["connect", "choose-server", "open-subscriptions", "disconnect", "prepare"],
+      "exclusiveWith": ["external"]
+    },
+    {
+      "id": "external",
+      "label": "Внешний клиент",
+      "purpose": "Соединением управляет v2rayN, а TunDeck показывает только доступное состояние.",
+      "availableActions": ["change-mode", "open-subscriptions"],
+      "exclusiveWith": ["managed"]
+    }
+  ],
+  "regions": [
+    {
+      "id": "status",
+      "role": "status",
+      "purpose": "Показать, подключён ли VPN, какой сервер активен и что пользователь может сделать дальше."
+    },
+    {
+      "id": "servers",
+      "role": "content",
+      "purpose": "Дать выбрать сервер, сравнить задержку и увидеть выбранный вариант."
+    },
+    {
+      "id": "actions",
+      "role": "primary",
+      "purpose": "Содержать одно главное действие текущего состояния соединения."
+    },
+    {
+      "id": "feedback",
+      "role": "feedback",
+      "purpose": "Показать ошибку источника или причину недоступности следующего шага."
+    }
+  ],
+  "actions": [
+    {
+      "id": "connect",
+      "label": "Подключить",
+      "intent": "Запустить VPN на выбранном сервере.",
+      "group": "connection",
+      "primary": true,
+      "availableIn": ["managed"],
+      "nextStep": "Показать состояние «Подключено» и активный сервер.",
+      "mutuallyExclusiveWith": ["disconnect"]
+    },
+    {
+      "id": "disconnect",
+      "label": "Отключить",
+      "intent": "Остановить активное VPN-соединение.",
+      "group": "connection",
+      "primary": true,
+      "availableIn": ["managed"],
+      "nextStep": "Показать состояние «Нет подключения».",
+      "mutuallyExclusiveWith": ["connect"]
+    },
+    {
+      "id": "choose-server",
+      "label": "Выбрать сервер",
+      "intent": "Изменить сервер до подключения.",
+      "group": "server",
+      "availableIn": ["managed"]
+    },
+    {
+      "id": "open-subscriptions",
+      "label": "Открыть подписки",
+      "intent": "Перейти к добавлению и обновлению источников серверов.",
+      "group": "navigation",
+      "availableIn": ["managed", "external"]
+    },
+    {
+      "id": "change-mode",
+      "label": "Изменить способ",
+      "intent": "Открыть настройку клиента до изменения активного соединения.",
+      "group": "navigation",
+      "availableIn": ["external"]
+    },
+    {
+      "id": "prepare",
+      "label": "Подготовить клиент",
+      "intent": "Один раз подготовить встроенное ядро.",
+      "group": "setup",
+      "availableIn": ["managed"]
+    }
+  ],
+  "states": [
+    {
+      "id": "disconnected",
+      "meaning": "VPN не подключён, сервер можно выбрать.",
+      "visibleNextStep": "Выберите сервер и нажмите «Подключить».",
+      "requiredAction": "connect",
+      "mode": "managed",
+      "kind": "idle",
+      "visibleActions": ["connect", "choose-server", "open-subscriptions"]
+    },
+    {
+      "id": "connecting",
+      "meaning": "Подключение выполняется и повторный запуск заблокирован.",
+      "visibleNextStep": "Дождитесь результата. Повторный запуск заблокирован.",
+      "preserveInput": true,
+      "mode": "managed",
+      "kind": "busy",
+      "visibleActions": []
+    },
+    {
+      "id": "connected",
+      "meaning": "VPN подключён к конкретному серверу.",
+      "visibleNextStep": "Можно продолжить работу или нажать «Отключить».",
+      "requiredAction": "disconnect",
+      "mode": "managed",
+      "kind": "success",
+      "visibleActions": ["disconnect"]
+    },
+    {
+      "id": "invalid-source",
+      "meaning": "Источник вернул запись, которую нельзя использовать как сервер.",
+      "visibleNextStep": "Откройте подписки и исправьте источник. Запись не показывается как доступный сервер.",
+      "mode": "managed",
+      "kind": "error",
+      "visibleActions": ["open-subscriptions"],
+      "requiredAction": "open-subscriptions",
+      "preserveInput": true
+    },
+    {
+      "id": "external-active",
+      "mode": "external",
+      "kind": "readonly",
+      "meaning": "Соединением управляет внешний клиент v2rayN.",
+      "visibleNextStep": "Откройте настройки, если хотите сменить клиент.",
+      "visibleActions": ["change-mode", "open-subscriptions"],
+      "requiredAction": "change-mode"
+    },
+    {
+      "id": "empty",
+      "mode": "managed",
+      "kind": "empty",
+      "meaning": "Пока нет доступных серверов.",
+      "visibleNextStep": "Перейдите в подписки и добавьте источник.",
+      "visibleActions": ["open-subscriptions"],
+      "requiredAction": "open-subscriptions"
+    },
+    {
+      "id": "setup",
+      "mode": "managed",
+      "kind": "idle",
+      "meaning": "Встроенный клиент ещё не подготовлен.",
+      "visibleNextStep": "Подготовьте встроенный клиент один раз.",
+      "visibleActions": ["prepare"],
+      "requiredAction": "prepare"
+    }
+  ],
+  "forbidden": [
+    "duplicate-primary-action",
+    "technical-id-as-label",
+    "status-by-color-only",
+    "silent-mode-switch"
+  ],
+  "success": [
+    "Пользователь понимает состояние VPN без чтения технических параметров.",
+    "В группе подключения отображается не более одной основной кнопки.",
+    "Неиспользуемый внешний клиент не смешивается с управлением встроенным ядром.",
+    "Подготовка ядра доступна один раз, без второй кнопки с тем же результатом."
+  ],
+  "sources": ["src/pages/ProfilesPage.tsx"]
+}
