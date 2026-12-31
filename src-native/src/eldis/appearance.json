@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "preset": "glass",
+  "density": "normal",
+  "accent": "auto",
+  "radius": 6,
+  "blur": 28,
+  "transparency": true,
+  "motion": true
+}

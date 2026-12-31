@@ -5,6 +5,7 @@ dist/
 
 # Tauri / Rust
 src-tauri/target/
+src-native/target/
 src-tauri/gen/
 
 # .NET (legacy)

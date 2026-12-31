@@ -1,0 +1,327 @@
+{
+  "version": 1,
+  "screen": "tundeck/native-connection",
+  "job": "Открыть панель из трея, определить состояние VPN и безопасно управлять встроенным ядром.",
+  "primaryAction": "connect",
+  "modes": [
+    {
+      "id": "managed",
+      "label": "Встроенное ядро",
+      "purpose": "TunDeck запускает подготовленное ядро.",
+      "exclusiveWith": [
+        "external"
+      ],
+      "availableActions": [
+        "connect",
+        "disconnect",
+        "choose",
+        "refresh",
+        "retry",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme",
+        "import",
+        "shared",
+        "reset",
+        "cancel"
+      ]
+    },
+    {
+      "id": "external",
+      "label": "Внешний клиент",
+      "purpose": "Управление остаётся в v2rayN.",
+      "exclusiveWith": [
+        "managed"
+      ],
+      "availableActions": [
+        "refresh",
+        "retry",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme",
+        "import",
+        "shared",
+        "reset"
+      ]
+    }
+  ],
+  "regions": [
+    {
+      "id": "status",
+      "role": "status",
+      "purpose": "Показать состояние адаптера и защиты."
+    },
+    {
+      "id": "action",
+      "role": "primary",
+      "purpose": "Дать действие по текущему режиму."
+    },
+    {
+      "id": "feedback",
+      "role": "feedback",
+      "purpose": "Объяснить запрет или коррекцию ошибки."
+    }
+  ],
+  "actions": [
+    {
+      "id": "connect",
+      "label": "Подключить",
+      "intent": "Подтвердить запуск выбранного сервера.",
+      "availableIn": [
+        "managed"
+      ],
+      "group": "connection",
+      "primary": true,
+      "mutuallyExclusiveWith": [
+        "disconnect"
+      ],
+      "nextStep": "Проверить, что туннель активен."
+    },
+    {
+      "id": "disconnect",
+      "label": "Отключить",
+      "intent": "Подтвердить остановку TUN с предупреждением.",
+      "availableIn": [
+        "managed"
+      ],
+      "group": "connection",
+      "primary": true,
+      "mutuallyExclusiveWith": [
+        "connect"
+      ],
+      "nextStep": "Проверить остановку туннеля."
+    },
+    {
+      "id": "choose",
+      "label": "Выбрать сервер",
+      "intent": "Сменить сохранённый сервер до подключения.",
+      "availableIn": [
+        "managed"
+      ],
+      "group": "selection"
+    },
+    {
+      "id": "refresh",
+      "label": "Обновить",
+      "intent": "Перечитать состояние адаптера и защиты.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "selection"
+    },
+    {
+      "id": "retry",
+      "label": "Повторить",
+      "intent": "Повторить неудачную проверку.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "selection"
+    },
+    {
+      "id": "diagnose",
+      "label": "Проверить",
+      "intent": "Получить диагностику подключения.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "traffic",
+      "label": "Сводка",
+      "intent": "Показать счётчики и процессы.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "routes",
+      "label": "Правила",
+      "intent": "Просмотреть сохранённые правила.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "theme",
+      "label": "Настроить",
+      "intent": "Открыть оформление TunDeck.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "import",
+      "label": "Импортировать…",
+      "intent": "Прочитать файл appearance.json.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "options"
+    },
+    {
+      "id": "shared",
+      "label": "Загрузить",
+      "intent": "Применить копию общей темы.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "options"
+    },
+    {
+      "id": "reset",
+      "label": "Восстановить",
+      "intent": "Удалить только локальную тему.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "options"
+    },
+    {
+      "id": "cancel",
+      "label": "Отмена",
+      "intent": "Вернуться без выполнения команды.",
+      "availableIn": [
+        "managed"
+      ],
+      "group": "options"
+    }
+  ],
+  "states": [
+    {
+      "id": "disconnected",
+      "mode": "managed",
+      "kind": "idle",
+      "meaning": "Ядро подготовлено, сервер выбран.",
+      "visibleNextStep": "Подтвердите подключение к выбранному серверу.",
+      "visibleActions": [
+        "connect",
+        "choose",
+        "refresh",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme"
+      ],
+      "requiredAction": "connect"
+    },
+    {
+      "id": "running",
+      "mode": "managed",
+      "kind": "success",
+      "meaning": "Встроенное ядро запущено.",
+      "visibleNextStep": "Можно отключить VPN после подтверждения.",
+      "visibleActions": [
+        "disconnect",
+        "refresh",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme"
+      ],
+      "requiredAction": "disconnect"
+    },
+    {
+      "id": "empty",
+      "mode": "managed",
+      "kind": "empty",
+      "meaning": "Нет пригодных серверов.",
+      "visibleNextStep": "Добавьте сервер в основном клиенте.",
+      "visibleActions": [
+        "refresh",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme"
+      ],
+      "requiredAction": "refresh"
+    },
+    {
+      "id": "busy",
+      "mode": "managed",
+      "kind": "busy",
+      "meaning": "Идёт проверка или применение.",
+      "visibleNextStep": "Дождитесь результата операции.",
+      "visibleActions": [],
+      "preserveInput": true
+    },
+    {
+      "id": "failed",
+      "mode": "managed",
+      "kind": "error",
+      "meaning": "Проверка состояния не удалась.",
+      "visibleNextStep": "Повторите проверку подключения.",
+      "visibleActions": [
+        "retry",
+        "theme"
+      ],
+      "preserveInput": true,
+      "requiredAction": "retry"
+    },
+    {
+      "id": "external",
+      "mode": "external",
+      "kind": "readonly",
+      "meaning": "Внешний клиент управляет VPN.",
+      "visibleNextStep": "Обновите данные или откройте v2rayN.",
+      "visibleActions": [
+        "refresh",
+        "diagnose",
+        "traffic",
+        "routes",
+        "theme"
+      ],
+      "requiredAction": "refresh"
+    },
+    {
+      "id": "theme-error",
+      "mode": "managed",
+      "kind": "error",
+      "meaning": "Файл отклонён, прежняя тема сохранена.",
+      "visibleNextStep": "Исправьте файл и повторите импорт.",
+      "visibleActions": [
+        "import",
+        "shared",
+        "reset"
+      ],
+      "preserveInput": true,
+      "requiredAction": "import"
+    }
+  ],
+  "forbidden": [
+    "silent-mode-switch",
+    "status-by-color-only",
+    "duplicate-primary-action",
+    "technical-id-as-label"
+  ],
+  "success": [
+    "Внешний режим не позволяет управлять встроенным ядром.",
+    "Остановка требует подтверждения с фокусом на отмене.",
+    "При ошибке файла сохраняется предыдущая тема."
+  ],
+  "sources": [
+    "src-native/src/screen.rs",
+    "src-native/src/window.rs",
+    "src-native/src/live.rs",
+    "src-native/src/main.rs",
+    "src-native/src/eldis/mod.rs",
+    "src-native/src/eldis/adapter.rs",
+    "src-native/src/probe.rs",
+    "src-native/src/screen/tests.rs"
+  ]
+}

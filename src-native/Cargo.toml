@@ -1,0 +1,30 @@
+[package]
+name = "tundeck-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["live"]
+live = ["dep:tunnel-guard"]
+probe = ["dep:tempfile", "dep:png"]
+
+[dependencies]
+tunnel-guard = { path = "../src-tauri", default-features = false, features = ["native"], optional = true }
+wskit-ui-win = { git = "https://github.com/ed1ct7/wskit", rev = "4543ccb97df0bf495bea01dac0b727c852fb249b" }
+wskit-contracts = { git = "https://github.com/ed1ct7/wskit", rev = "4543ccb97df0bf495bea01dac0b727c852fb249b" }
+wskit-design = { git = "https://github.com/ed1ct7/wskit", rev = "4543ccb97df0bf495bea01dac0b727c852fb249b", version = "=0.3.0" }
+tempfile = { version = "3", optional = true }
+png = { version = "0.18", optional = true }
+windows-numerics = "=0.3.1"
+windows = { version = "=0.62.2", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite",
+  "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader",
+  "Win32_System_Threading", "Win32_System_StationsAndDesktops",
+  "Win32_System_ProcessStatus", "Win32_System_JobObjects",
+  "Win32_UI_Shell", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"

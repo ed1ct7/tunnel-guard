@@ -1,7 +1,7 @@
 {
   "version": 1,
   "quality": "auto",
-  "sourceRoots": ["src"],
+  "sourceRoots": ["src", "src-native/src"],
   "aliasRoot": "src",
   "contracts": ["ux-contracts"],
   "requireScreenContract": true,
