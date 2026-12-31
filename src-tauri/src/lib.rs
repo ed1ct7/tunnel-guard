@@ -4,7 +4,7 @@ mod cli;
 #[cfg(feature = "desktop")]
 mod commands;
 mod core_rules;
-#[cfg(feature = "desktop")]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
 mod detect;
 mod diagnose;
 mod health;

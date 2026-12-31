@@ -4,7 +4,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(feature = "desktop")]
 use std::collections::BTreeMap;
 use std::{collections::HashSet, fs, path::Path};
 
@@ -25,12 +24,12 @@ pub(crate) struct Groups {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Group {
-    id: String,
-    title: String,
+    pub(crate) id: String,
+    pub(crate) title: String,
     #[serde(default)]
-    selectors: Vec<Selector>,
+    pub(crate) selectors: Vec<Selector>,
     #[serde(default)]
-    includes: Vec<String>,
+    pub(crate) includes: Vec<String>,
     // Read settings written before network blocking became a separate action.
     #[serde(
         default,
@@ -38,7 +37,7 @@ pub(crate) struct Group {
         deserialize_with = "discard_legacy_stop_setting",
         skip_serializing
     )]
-    _legacy_stop_setting: (),
+    pub(crate) _legacy_stop_setting: (),
 }
 
 fn discard_legacy_stop_setting<'de, D: serde::Deserializer<'de>>(
@@ -48,7 +47,7 @@ fn discard_legacy_stop_setting<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Group {
-    fn network_paths(&self) -> Vec<String> {
+    pub(crate) fn network_paths(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         self.selectors
             .iter()
@@ -64,7 +63,7 @@ impl Group {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Selector {
+pub(crate) enum Selector {
     Name { value: String },
     Path { value: String },
     PackageFamily { value: String },
@@ -227,7 +226,7 @@ pub(crate) fn execute(id: &str, stop: bool) -> Result<Value> {
     execute_with_config(id, stop, None)
 }
 
-fn execute_with_config(id: &str, stop: bool, original: Option<&Groups>) -> Result<Value> {
+pub(crate) fn execute_with_config(id: &str, stop: bool, original: Option<&Groups>) -> Result<Value> {
     let selectors = current_config(original)?.resolve(id)?;
     #[cfg(windows)]
     return run_windows(&selectors, stop);
@@ -365,21 +364,40 @@ pub(crate) fn network_access(id: &str, blocked: Option<bool>) -> Result<NetworkS
     }
 }
 
+pub(crate) fn network_states() -> Result<BTreeMap<String, NetworkState>> {
+    load_process_groups()?
+        .groups
+        .into_iter()
+        .map(|group| {
+            let state = network_access(&group.id, None)?;
+            Ok((group.id, state))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_network_with_parent(
+    id: &str,
+    blocked: bool,
+    original: &Groups,
+    parent: isize,
+) -> Result<()> {
+    if blocked {
+        let config = current_config(Some(original))?;
+        let paths = config.group(id)?.network_paths();
+        check_network_paths(&paths)?;
+        change_network(id, true, Some(&fingerprint(&paths)?), Some(parent))
+    } else {
+        change_network(id, false, None, Some(parent))
+    }
+}
+
 #[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn process_network_states() -> Result<BTreeMap<String, NetworkState>> {
-    tauri::async_runtime::spawn_blocking(|| {
-        load_process_groups()?
-            .groups
-            .into_iter()
-            .map(|group| {
-                let state = network_access(&group.id, None)?;
-                Ok((group.id, state))
-            })
-            .collect()
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(network_states)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[cfg(feature = "desktop")]
@@ -393,14 +411,8 @@ pub(crate) async fn set_process_network(
     let parent = window_parent(window)?;
     #[cfg(windows)]
     return tauri::async_runtime::spawn_blocking(move || {
-        if blocked {
-            let config = current_config(Some(&original))?;
-            let paths = config.group(&id)?.network_paths();
-            check_network_paths(&paths)?;
-            change_network(&id, true, Some(&fingerprint(&paths)?), parent)
-        } else {
-            change_network(&id, false, None, parent)
-        }
+        let parent = parent.ok_or("Для изменения доступа к сети нужны права администратора.")?;
+        set_network_with_parent(&id, blocked, &original, parent)
     })
     .await
     .map_err(|error| error.to_string())?;
