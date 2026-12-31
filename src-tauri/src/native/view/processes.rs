@@ -217,9 +217,13 @@ pub fn forbidden_includes(groups: &[ProcessGroupItem], target_id: &str) -> Vec<S
 pub fn validate_group_draft(
     group: &ProcessGroupItem,
     all_groups: &[ProcessGroupItem],
+    editing_existing: bool,
 ) -> Result<(), &'static str> {
     if !valid_atom(&group.id, b"_-") || group.title.trim().is_empty() {
         return Err("Укажите ID (латиница/цифры/_/-) и название группы.");
+    }
+    if !editing_existing && all_groups.iter().any(|g| g.id == group.id.trim()) {
+        return Err("Группа с таким ID уже существует. Укажите уникальный ID.");
     }
     if group.selectors.is_empty() && group.includes.is_empty() {
         return Err("Добавьте хотя бы одно условие поиска или вложенную группу.");

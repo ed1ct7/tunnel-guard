@@ -186,11 +186,17 @@ pub fn copy_text(hwnd: HWND, text: &str) {
             let copied = GlobalAlloc(GMEM_MOVEABLE, bytes).ok().is_some_and(|mem| {
                 let ptr = GlobalLock(mem);
                 if ptr.is_null() {
+                    let _ = GlobalFree(Some(mem));
                     false
                 } else {
                     std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
                     let _ = GlobalUnlock(mem);
-                    SetClipboardData(13 /* CF_UNICODETEXT */, Some(HANDLE(mem.0))).is_ok()
+                    if SetClipboardData(13 /* CF_UNICODETEXT */, Some(HANDLE(mem.0))).is_ok() {
+                        true
+                    } else {
+                        let _ = GlobalFree(Some(mem));
+                        false
+                    }
                 }
             });
             let _ = CloseClipboard();

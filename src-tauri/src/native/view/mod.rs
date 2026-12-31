@@ -68,6 +68,7 @@ pub struct Connection {
     pub guard: String,
     pub guard_state: GuardStateView,
     pub active_backend: Option<ProtectionBackendView>,
+    pub configured_backend: ProtectionBackendView,
     pub can_upgrade_policy: bool,
     pub trusted: bool,
     pub warning: Option<String>,
@@ -110,6 +111,7 @@ pub enum Job {
     ProfilesDeleteNode(String),
     ProfilesSwitchNode(Server),
     ProfilesImportV2rayTun,
+    ProfilesImportMixin,
     ProfilesProvisionCore(Option<String>),
     ProfilesPingNode(String),
     ProfilesPingAll(Vec<String>),
@@ -284,7 +286,9 @@ impl Connection {
                     Err(changed.into())
                 }
             }
-            Job::SettingsSave { .. } => self
+            Job::SettingsSave { .. }
+            | Job::SettingsImportMixin(_)
+            | Job::ProfilesImportMixin => self
                 .settings_disabled_reason()
                 .map_or(Ok(()), |s| Err(s.into())),
             _ => Ok(()),

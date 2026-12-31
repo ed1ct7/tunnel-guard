@@ -421,22 +421,27 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
             "Подготовить",
         ));
     }
-    rows.push(button(
+    let mut import_mixin_btn = button(
         IMPORT_MIXIN,
         "Импорт Mixin.yaml из v2rayN",
-        if snap.mixin_available {
+        lock_reason.unwrap_or(if snap.mixin_available {
             "Перенести правила, исключения TUN и узлы из найденного Mixin.yaml"
         } else {
             "Автопоиск Mixin.yaml (или выберите файл вручную ниже)"
-        },
+        }),
         "Импортировать",
-    ));
-    rows.push(button(
+    );
+    import_mixin_btn.enabled = editable;
+    rows.push(import_mixin_btn);
+
+    let mut pick_mixin_btn = button(
         PICK_MIXIN,
         "Выбрать Mixin.yaml вручную…",
-        "Импортировать правила и стек TUN из указанного файла Mixin.yaml",
+        lock_reason.unwrap_or("Импортировать правила и стек TUN из указанного файла Mixin.yaml"),
         "Выбрать файл…",
-    ));
+    );
+    pick_mixin_btn.enabled = editable;
+    rows.push(pick_mixin_btn);
 
     // Updates
     rows.push(button(
@@ -533,8 +538,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             let override_path = (!path.is_empty()).then(|| path.to_owned());
             s.start(Job::ProfilesProvisionCore(override_path))
         }
-        IMPORT_MIXIN => s.start(Job::SettingsImportMixin(None)),
-        PICK_MIXIN => Effect::PickFile(FilePickerKind::MixinYaml),
+        IMPORT_MIXIN if !locked => s.start(Job::SettingsImportMixin(None)),
+        PICK_MIXIN if !locked => Effect::PickFile(FilePickerKind::MixinYaml),
         CHECK_UPDATE => s.start(Job::SettingsCheckUpdate),
         INSTALL_UPDATE => {
             if let Some(upd) = s.settings.update.clone() {

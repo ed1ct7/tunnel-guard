@@ -1,8 +1,8 @@
 //! Stage 4B: Routing screen (rule editor, conflict detection, history, apply & core_rules).
 use super::{
     widgets::{
-        button, danger_button, main_button, pager, readonly_field, select, text_field, NEXT, PAGE,
-        PREVIOUS,
+        button, clamp_offset, danger_button, main_button, pager, readonly_field, select,
+        text_field, NEXT, PAGE, PREVIOUS,
     },
     ConfirmAction, Effect, FilePickerKind, Page, Screen, BACK, REFRESH, ROUTES,
 };
@@ -357,7 +357,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
             "0",
         ));
     } else {
-        for (i, (orig_idx, rule)) in visible.iter().skip(s.offset).take(PAGE).enumerate() {
+        let offset = clamp_offset(s.offset, visible.len());
+        for (i, (orig_idx, rule)) in visible.iter().skip(offset).take(PAGE).enumerate() {
             let (label, desc) = match parse_rule_parts(rule) {
                 Some((k, v, t)) => (format!("#{}: {v}", orig_idx + 1), format!("{k} → {t}")),
                 None => (format!("#{}", orig_idx + 1), rule.clone()),
@@ -394,7 +395,8 @@ pub fn history_rows(s: &Screen) -> Vec<SettingRow> {
         ));
         return rows;
     }
-    for (i, entry) in snap.history.iter().skip(s.offset).take(PAGE).enumerate() {
+    let offset = clamp_offset(s.offset, snap.history.len());
+    for (i, entry) in snap.history.iter().skip(offset).take(PAGE).enumerate() {
         let preview = entry
             .rules
             .iter()
@@ -484,6 +486,7 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             if let Some(snap) = &s.routing.snapshot {
                 s.routing.draft = snap.rules.clone();
                 s.routing.form_error = None;
+                s.offset = 0;
                 s.notice = Some("Изменения черновика отменены.".into());
             }
             Effect::None
@@ -508,10 +511,12 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if x >= RULE_DEL_BASE => {
-            let idx = s.offset + (x - RULE_DEL_BASE) as usize;
-            if let Some(orig_idx) = s.routing.filtered_rules().get(idx).map(|(i, _)| *i) {
+            let filtered = s.routing.filtered_rules();
+            let idx = clamp_offset(s.offset, filtered.len()) + (x - RULE_DEL_BASE) as usize;
+            if let Some(orig_idx) = filtered.get(idx).map(|(i, _)| *i) {
                 if orig_idx < s.routing.draft.len() {
                     s.routing.draft.remove(orig_idx);
+                    s.offset = clamp_offset(s.offset, s.routing.filtered_rules().len());
                     s.notice = Some("Правило удалено из черновика. Нажмите «Сохранить».".into());
                 }
             }
@@ -539,7 +544,8 @@ pub fn invoke_history(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if x >= HISTORY_RESTORE_BASE => {
-            let idx = s.offset + (x - HISTORY_RESTORE_BASE) as usize;
+            let len = s.routing.snapshot.as_ref().map_or(0, |sn| sn.history.len());
+            let idx = clamp_offset(s.offset, len) + (x - HISTORY_RESTORE_BASE) as usize;
             if let Some(entry) = s
                 .routing
                 .snapshot

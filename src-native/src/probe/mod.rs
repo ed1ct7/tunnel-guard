@@ -463,6 +463,7 @@ fn probe(hwnd: HWND, root: &Path, output: &Path) -> Result<()> {
     assert_eq!(ui(|s| s.screen.page.clone()), Page::Settings);
     assert!(ui(|s| s.screen.settings.is_locked()));
     assert!(!ui(|s| s.form.row(screen::settings::SAVE).unwrap().enabled));
+    assert!(!ui(|s| s.form.row(screen::settings::IMPORT_MIXIN).unwrap().enabled));
     assert_eq!(
         ui(|s| s.form.row(screen::settings::SAVE).unwrap().description.clone()),
         "Сначала выключи защиту."
@@ -487,6 +488,13 @@ fn probe(hwnd: HWND, root: &Path, output: &Path) -> Result<()> {
     edit_text(hwnd, screen::settings::ADAPTER, "Bad*Adapter")?;
     assert!(!ui(|s| s.form.row(screen::settings::SAVE).unwrap().enabled));
     edit_text(hwnd, screen::settings::ADAPTER, "TunnelGuard-New")?;
+    // Verify EN_SETFOCUS keeps Form focus synced when a NativeEdit is focused directly.
+    let adapter_hwnd = ui(|s| s.edits.hwnd(screen::settings::ADAPTER)).unwrap();
+    unsafe {
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(adapter_hwnd));
+    }
+    wait(hwnd)?;
+    assert_eq!(ui(|s| s.form.focus()), Some(screen::settings::ADAPTER));
     assert!(ui(|s| s.form.row(screen::settings::SAVE).unwrap().enabled));
     click(hwnd, screen::settings::SAVE)?;
     assert_eq!(

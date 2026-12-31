@@ -35,11 +35,15 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
 
     if let Some(core) = &data.managed {
         let name = if core.running {
-            core.active.as_deref().unwrap_or("Сервер не определён")
+            super::widgets::safe_label(
+                core.active.as_deref().unwrap_or(""),
+                "Сервер не определён",
+            )
         } else {
-            core.selected
-                .as_ref()
-                .map_or("Сервер не выбран", |n| &n.name)
+            super::widgets::safe_label(
+                core.selected.as_ref().map_or("", |n| n.name.as_str()),
+                "Сервер не выбран",
+            )
         };
         let reason = core.disabled_reason();
         let hint = match (reason, core.last_error.as_deref()) {

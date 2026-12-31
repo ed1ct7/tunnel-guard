@@ -167,6 +167,18 @@ pub(crate) fn import_v2raytun() -> Result<Report> {
     load(Some(notice), true)
 }
 
+pub(crate) fn import_mixin() -> Result<Report> {
+    if !settings::state_allows_settings_edit(crate::status::read_status()?.state) {
+        return Err("Сначала выключи защиту.".into());
+    }
+    let report = managed_core::import_v2rayn_mixin(None)?;
+    let notice = format!(
+        "Импорт Mixin.yaml: правил +{}, исключений TUN {}, узлов +{}.",
+        report.added_rules, report.route_exclude_count, report.added_nodes
+    );
+    load(Some(notice), true)
+}
+
 pub(crate) fn provision_core(source: Option<&str>) -> Result<Report> {
     let res = managed_core::provision_core(source)?;
     let wintun = if res.copied_wintun {

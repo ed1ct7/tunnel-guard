@@ -18,6 +18,7 @@ fn managed() -> Connection {
         guard: "Защита выключена".into(),
         guard_state: GuardStateView::Off,
         active_backend: None,
+        configured_backend: ProtectionBackendView::Wfp,
         can_upgrade_policy: false,
         trusted: true,
         warning: None,
@@ -255,6 +256,8 @@ fn stage3_settings_strict_lock_when_protection_active() {
     let form = s.form("").unwrap();
     assert!(!form.row(settings::ADAPTER).unwrap().enabled);
     assert!(!form.row(settings::SAVE).unwrap().enabled);
+    assert!(!form.row(settings::IMPORT_MIXIN).unwrap().enabled);
+    assert!(!form.row(settings::PICK_MIXIN).unwrap().enabled);
     assert_eq!(
         form.row(settings::SAVE).unwrap().description,
         "Сначала выключи защиту."
@@ -262,6 +265,72 @@ fn stage3_settings_strict_lock_when_protection_active() {
     s.edit_changed(settings::ADAPTER, "AttemptedEdit".into());
     assert_eq!(s.settings.draft.adapter, "TunnelGuard-TUN");
     assert_eq!(s.invoke(settings::SAVE), Effect::None);
+    assert_eq!(s.invoke(settings::IMPORT_MIXIN), Effect::None);
+    assert_eq!(s.invoke(settings::PICK_MIXIN), Effect::None);
+    assert!(s
+        .data
+        .as_ref()
+        .unwrap()
+        .validate(&Job::SettingsImportMixin(None))
+        .is_err());
+    assert!(s
+        .data
+        .as_ref()
+        .unwrap()
+        .validate(&Job::ProfilesImportMixin)
+        .is_err());
+}
+
+#[test]
+fn review_fixes_duplicate_group_id_offset_clamp_and_confirm_error() {
+    // 1. Offset clamping prevents blank pages when list shrinks below offset
+    assert_eq!(widgets::clamp_offset(15, 15), 0);
+    assert_eq!(widgets::clamp_offset(30, 16), 15);
+    assert_eq!(widgets::clamp_offset(15, 0), 0);
+
+    // 2. New process group with duplicate ID is rejected, never silently overwrites
+    let mut s = loaded(managed());
+    s.invoke(PROCESSES);
+    s.complete(Ok(Report::Processes {
+        snapshot: ProcessGroupsSnapshot {
+            groups: vec![ProcessGroupItem {
+                id: "dup".into(),
+                title: "Existing".into(),
+                selectors: vec![ProcessSelector {
+                    kind: SelectorKind::Name,
+                    value: "app.exe".into(),
+                    image: String::new(),
+                }],
+                includes: vec![],
+                network_state: NetworkStateView::Off,
+            }],
+            trusted: true,
+            network_error: None,
+        },
+        outcome: None,
+        notice: None,
+    }));
+    s.invoke(processes::NEW_GROUP);
+    s.edit_changed(processes::EDIT_ID, "dup".into());
+    s.edit_changed(processes::EDIT_TITLE, "Clobber".into());
+    s.edit_changed(processes::SEL_VALUE, "other.exe".into());
+    s.invoke(processes::SEL_ADD);
+    let form = s.form("").unwrap();
+    assert!(!form.row(processes::EDIT_SAVE).unwrap().enabled);
+    assert_eq!(s.invoke(processes::EDIT_SAVE), Effect::None);
+
+    // 3. Stale confirm validation surfaces an explicit error instead of silently ignoring click
+    let mut s = loaded(managed());
+    s.open_confirm(
+        ConfirmAction::Core(Job::Start(Server {
+            id: "missing".into(),
+            name: "Ghost".into(),
+        })),
+        Page::Profiles,
+    );
+    assert_eq!(s.invoke(CONFIRM), Effect::None);
+    assert_eq!(s.page, Page::Profiles);
+    assert!(s.error.is_some());
 }
 
 #[test]

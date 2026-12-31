@@ -30,20 +30,36 @@ struct Entry {
 pub struct EditHost {
     entries: HashMap<u32, Entry>,
     syncing: bool,
+    pending_focus: Option<u32>,
 }
 
 impl EditHost {
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.pending_focus = None;
     }
 
     pub fn contains(&self, id: u32) -> bool {
         self.entries.contains_key(&id)
     }
 
-    pub fn focus(&self, id: u32) {
+    pub fn id_for_hwnd(&self, child: HWND) -> Option<u32> {
+        self.entries
+            .iter()
+            .find(|(_, e)| e.edit.hwnd() == child)
+            .map(|(&id, _)| id)
+    }
+
+    /// Focus an editable child HWND. If the child is currently hidden (e.g. off-screen before
+    /// the next layout/paint scrolls it into view), remember it and focus once shown.
+    pub fn focus(&mut self, id: u32) {
         if let Some(entry) = self.entries.get(&id) {
-            let _ = entry.edit.focus();
+            if unsafe { IsWindowVisible(entry.edit.hwnd()) }.as_bool() && entry.edit.focus().is_ok()
+            {
+                self.pending_focus = None;
+            } else {
+                self.pending_focus = Some(id);
+            }
         }
     }
 
@@ -75,6 +91,12 @@ impl EditHost {
                 .get(id)
                 .is_some_and(|(multi, _)| *multi == entry.multiline)
         });
+        if self
+            .pending_focus
+            .is_some_and(|id| !desired.contains_key(&id))
+        {
+            self.pending_focus = None;
+        }
         self.syncing = true;
         let res = (|| {
             for (&id, &(multiline, tf)) in &desired {
@@ -110,6 +132,7 @@ impl EditHost {
     }
 
     pub fn place_all(&mut self, form: &Form, frame: &Frame, origin: (i32, i32)) {
+        let min_visible_h = scale_px(20., frame.dpi);
         for (&id, entry) in &mut self.entries {
             let enabled = form.row(id).is_some_and(|r| r.enabled);
             let placement = frame.placement(Target {
@@ -125,14 +148,16 @@ impl EditHost {
                         && other.visible.top < p.visible.bottom
                 })
             });
+            // Keep child EDIT strictly inside the clipped visible rect so scrolled fields
+            // never paint over the window header.
             let next = match placement {
-                Some(p) if !covered_by_popup => {
-                    let r = p.bounds;
+                Some(p) if !covered_by_popup && p.visible.height() >= min_visible_h => {
+                    let r = p.visible;
                     let pad = scale_px(6., frame.dpi);
                     let height = if entry.multiline {
-                        (r.height() - 2 * pad).max(1)
+                        (r.height() - 2 * pad).max(min_visible_h)
                     } else {
-                        scale_px(20., frame.dpi)
+                        min_visible_h
                     };
                     PlacedRect {
                         x: r.left + pad + origin.0,
@@ -152,23 +177,45 @@ impl EditHost {
                     enabled,
                 },
             };
-            if entry.placed == Some(next) {
-                continue;
+            if entry.placed != Some(next) {
+                if next.visible {
+                    if entry.edit.place(frame).is_ok() {
+                        let _ = unsafe {
+                            SetWindowPos(
+                                entry.edit.hwnd(),
+                                None,
+                                next.x,
+                                next.y,
+                                next.w,
+                                next.h,
+                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                            )
+                        };
+                        entry.placed = Some(next);
+                    }
+                } else {
+                    let _ = entry.edit.place(frame);
+                    let _ = unsafe {
+                        SetWindowPos(
+                            entry.edit.hwnd(),
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW,
+                        )
+                    };
+                    entry.placed = Some(next);
+                }
             }
-            if entry.edit.place(frame).is_ok() && next.visible {
-                let _ = unsafe {
-                    SetWindowPos(
-                        entry.edit.hwnd(),
-                        None,
-                        next.x,
-                        next.y,
-                        next.w,
-                        next.h,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
-                    )
-                };
+            if self.pending_focus == Some(id)
+                && next.visible
+                && next.enabled
+                && entry.edit.focus().is_ok()
+            {
+                self.pending_focus = None;
             }
-            entry.placed = Some(next);
         }
     }
 

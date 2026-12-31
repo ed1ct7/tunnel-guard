@@ -179,6 +179,7 @@ pub(crate) fn connection() -> Result<Connection> {
         guard,
         guard_state: map_guard_state(status.state),
         active_backend: status.active_backend.map(map_backend),
+        configured_backend: map_backend(settings.protection_backend),
         can_upgrade_policy,
         trusted,
         warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
@@ -233,7 +234,7 @@ where
         }
 
         // Stage 3A: Profiles & VPN
-        Job::ProfilesLoad => profiles_ops::load(None, false),
+        Job::ProfilesLoad => profiles_ops::load(None, true),
         Job::ProfilesImportText(text) => profiles_ops::import_text(&text),
         Job::ProfilesImportFile(path) => profiles_ops::import_file(&path),
         Job::ProfilesAddSubscription { name, url } => profiles_ops::add_subscription(name, url),
@@ -245,17 +246,17 @@ where
             profiles_ops::switch_node(&server.id)
         }
         Job::ProfilesImportV2rayTun => profiles_ops::import_v2raytun(),
+        Job::ProfilesImportMixin => profiles_ops::import_mixin(),
         Job::ProfilesProvisionCore(path) => profiles_ops::provision_core(path.as_deref()),
         Job::ProfilesPingNode(id) => profiles_ops::ping_node(&id),
         Job::ProfilesPingAll(ids) => profiles_ops::ping_all(&ids, &on_progress),
 
         // Stage 3B: Settings
-        Job::SettingsLoad => settings_ops::load(None, false),
+        Job::SettingsLoad => settings_ops::load(None, true),
         Job::SettingsSave { next, original } => {
-            connection()?.validate(&Job::SettingsSave {
-                next: next.clone(),
-                original: original.clone(),
-            })?;
+            if !settings::state_allows_settings_edit(status::read_status()?.state) {
+                return Err("Сначала выключи защиту.".into());
+            }
             settings_ops::save(next, original)
         }
         Job::SettingsDetectClient => settings_ops::detect_client(),
@@ -442,7 +443,15 @@ mod tests {
             network_state: NetworkStateView::Off,
         };
         assert!(forbidden_includes(&[g1.clone(), g2.clone()], "a").contains(&"b".to_string()));
-        assert!(validate_group_draft(&g2, &[g1, g2.clone()]).is_err());
+        assert!(validate_group_draft(&g2, &[g1.clone(), g2.clone()], true).is_err());
+        let dup_new = ProcessGroupItem {
+            id: "a".into(),
+            title: "Duplicate".into(),
+            selectors: g1.selectors.clone(),
+            includes: vec![],
+            network_state: NetworkStateView::Off,
+        };
+        assert!(validate_group_draft(&dup_new, &[g1], false).is_err());
     }
 
     #[test]

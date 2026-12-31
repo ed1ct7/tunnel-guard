@@ -130,7 +130,18 @@ pub fn readonly_field(
     }
 }
 
+pub fn clamp_offset(offset: usize, count: usize) -> usize {
+    if count == 0 {
+        0
+    } else if offset >= count {
+        ((count - 1) / PAGE) * PAGE
+    } else {
+        offset
+    }
+}
+
 pub fn pager(rows: &mut Vec<SettingRow>, offset: usize, count: usize) {
+    let offset = clamp_offset(offset, count);
     if offset > 0 {
         rows.push(button(
             PREVIOUS,

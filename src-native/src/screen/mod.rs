@@ -12,7 +12,7 @@ use crate::view::{
     Connection, HealthSummary, Job, NodeDelay, ProcessGroupItem, ProgressEvent, ProtectionAction,
     Report, SettingsData,
 };
-use widgets::{button, main_button, pager, readonly_field, NEXT, PAGE, PREVIOUS};
+use widgets::{button, clamp_offset, main_button, pager, readonly_field, NEXT, PAGE, PREVIOUS};
 use wskit_ui_win::controls::{Control, Form};
 
 // Stable Stage 1-2 IDs
@@ -275,7 +275,8 @@ impl Screen {
             Page::Servers => {
                 let mut rows = vec![back()];
                 if let Some(core) = self.data.as_ref().and_then(|d| d.managed.as_ref()) {
-                    for (i, s) in core.servers.iter().skip(self.offset).take(PAGE).enumerate() {
+                    let offset = clamp_offset(self.offset, core.servers.len());
+                    for (i, s) in core.servers.iter().skip(offset).take(PAGE).enumerate() {
                         let selected = Some(s) == core.selected.as_ref();
                         let mut row = button(
                             ITEM + i as u32,
@@ -310,8 +311,9 @@ impl Screen {
                         "Обновить",
                     ),
                 ];
+                let offset = clamp_offset(self.offset, self.details.len());
                 for (i, (name, detail, value)) in
-                    self.details.iter().skip(self.offset).take(PAGE).enumerate()
+                    self.details.iter().skip(offset).take(PAGE).enumerate()
                 {
                     rows.push(readonly_field(ITEM + i as u32, name, detail, value));
                 }
@@ -444,7 +446,10 @@ impl Screen {
         match id {
             ITEM.. => {
                 if let Some(n) = core
-                    .and_then(|c| c.servers.get(self.offset + (id - ITEM) as usize))
+                    .and_then(|c| {
+                        let offset = clamp_offset(self.offset, c.servers.len());
+                        c.servers.get(offset + (id - ITEM) as usize)
+                    })
                     .cloned()
                 {
                     self.open_confirm(ConfirmAction::Core(Job::Select(n)), Page::Servers);
@@ -647,7 +652,20 @@ impl Screen {
                 if let Some(conn) = connection {
                     self.data = Some(conn);
                 }
+                if let Some(settings_snap) = self.settings.snapshot.as_mut() {
+                    settings_snap.core_installed = snapshot.core_installed;
+                }
+                let node_len = snapshot.nodes.len();
+                let sub_len = snapshot.subscriptions.len();
                 self.profiles.apply_snapshot(snapshot);
+                self.offset = clamp_offset(
+                    self.offset,
+                    if self.profiles.tab == profiles::ProfilesTab::Servers {
+                        node_len
+                    } else {
+                        sub_len
+                    },
+                );
                 self.notice = notice;
                 if matches!(self.page, Page::Confirm(_) | Page::ProfilesImport) {
                     self.page = Page::Profiles;
@@ -718,6 +736,7 @@ impl Screen {
             }
             Ok(Report::Routing { snapshot, notice }) => {
                 self.routing.apply_snapshot(snapshot);
+                self.offset = clamp_offset(self.offset, self.routing.filtered_rules().len());
                 self.notice = notice;
                 if matches!(self.page, Page::Confirm(_) | Page::RoutingHistory) {
                     self.page = Page::Routing;
@@ -735,7 +754,9 @@ impl Screen {
                 }
             }
             Ok(Report::Traffic { snapshot, notice }) => {
+                let conn_len = snapshot.connections.len();
                 self.traffic.snapshot = Some(snapshot);
+                self.offset = clamp_offset(self.offset, conn_len);
                 self.notice = notice;
                 if matches!(self.page, Page::Confirm(_)) {
                     self.page = Page::Traffic;
@@ -747,7 +768,9 @@ impl Screen {
                 outcome,
                 notice,
             }) => {
+                let group_len = snapshot.groups.len();
                 self.processes.apply_snapshot(snapshot);
+                self.offset = clamp_offset(self.offset, group_len);
                 if outcome.is_some() {
                     self.processes.last_outcome = outcome;
                 }

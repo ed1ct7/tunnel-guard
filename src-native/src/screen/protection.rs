@@ -245,22 +245,50 @@ pub fn confirm_rows(action: &ConfirmAction) -> Vec<SettingRow> {
 pub fn invoke_confirm(s: &mut Screen, action: ConfirmAction, id: u32) -> Effect {
     match id {
         CONFIRM => match action {
-            ConfirmAction::Core(job) => {
-                if s.data.as_ref().is_some_and(|c| c.validate(&job).is_ok()) {
-                    return s.start(job);
+            ConfirmAction::Core(job) => match s.data.as_ref() {
+                Some(conn) => match conn.validate(&job) {
+                    Ok(()) => s.start(job),
+                    Err(err) => {
+                        s.error = Some(err);
+                        s.page = s.return_page.clone();
+                        s.focus = BACK;
+                        Effect::None
+                    }
+                },
+                None => {
+                    s.error = Some("Состояние подключения не загружено. Обновите данные.".into());
+                    s.page = s.return_page.clone();
+                    s.focus = BACK;
+                    Effect::None
                 }
-                Effect::None
-            }
+            },
             ConfirmAction::Protection { action, .. } => {
                 let job = Job::ProtectionChange(action);
-                if s.data.as_ref().is_some_and(|c| c.validate(&job).is_ok()) {
-                    let backend = s.data.as_ref().and_then(|d| d.active_backend);
-                    s.protection_progress = Some(ProtectionProgressState::start(action, backend));
-                    s.page = Page::ProtectionProgress;
-                    s.focus = BACK;
-                    return s.start(job);
+                match s.data.as_ref() {
+                    Some(conn) => match conn.validate(&job) {
+                        Ok(()) => {
+                            let backend = conn.active_backend.or(Some(conn.configured_backend));
+                            s.protection_progress =
+                                Some(ProtectionProgressState::start(action, backend));
+                            s.page = Page::ProtectionProgress;
+                            s.focus = BACK;
+                            s.start(job)
+                        }
+                        Err(err) => {
+                            s.error = Some(err);
+                            s.page = s.return_page.clone();
+                            s.focus = BACK;
+                            Effect::None
+                        }
+                    },
+                    None => {
+                        s.error =
+                            Some("Состояние защиты не загружено. Обновите данные.".into());
+                        s.page = s.return_page.clone();
+                        s.focus = BACK;
+                        Effect::None
+                    }
                 }
-                Effect::None
             }
             ConfirmAction::DeleteSubscription { id, .. } => {
                 s.start(Job::ProfilesDeleteSubscription(id))

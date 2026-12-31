@@ -158,6 +158,9 @@ pub(crate) fn detect_client() -> Result<Report> {
 }
 
 pub(crate) fn import_mixin(path: Option<&str>) -> Result<Report> {
+    if !settings::state_allows_settings_edit(status::read_status()?.state) {
+        return Err("Сначала выключи защиту.".into());
+    }
     let report = managed_core::import_v2rayn_mixin(path)?;
     let notice = format!(
         "Импорт Mixin.yaml: правил +{}, исключений TUN {}, узлов +{}, стек {}.",

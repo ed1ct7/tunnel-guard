@@ -212,6 +212,7 @@ fn connection_from(st: &State) -> Connection {
         guard_state: st.guard_state,
         active_backend: (st.guard_state == GuardStateView::On)
             .then_some(st.settings.protection_backend),
+        configured_backend: st.settings.protection_backend,
         can_upgrade_policy: false,
         trusted: true,
         warning: None,
@@ -412,6 +413,16 @@ pub fn execute<F: Fn(ProgressEvent)>(job: Job, on_progress: F) -> Result<Report>
             notice: Some("Операция выполнена.".into()),
             connection: Some(connection_from(&st)),
         }),
+        Job::ProfilesImportMixin => {
+            if st.guard_state == GuardStateView::On {
+                return Err("Сначала выключи защиту.".into());
+            }
+            Ok(Report::Profiles {
+                snapshot: profiles_from(&st),
+                notice: Some("Импорт Mixin.yaml выполнен.".into()),
+                connection: Some(connection_from(&st)),
+            })
+        }
         Job::ProfilesPingNode(id) => Ok(Report::NodePing {
             node_id: id,
             delay: NodeDelay::Ms(42),
@@ -460,11 +471,16 @@ pub fn execute<F: Fn(ProgressEvent)>(job: Job, on_progress: F) -> Result<Report>
             candidates: vec![r"D:\Apps\v2rayN\v2rayN.exe".into()],
             note: Some("Найден тестовый v2rayN.".into()),
         })),
-        Job::SettingsImportMixin(_) => Ok(Report::Settings {
-            snapshot: settings_from(&st),
-            notice: Some("Импорт Mixin.yaml выполнен.".into()),
-            connection: Some(connection_from(&st)),
-        }),
+        Job::SettingsImportMixin(_) => {
+            if st.guard_state == GuardStateView::On {
+                return Err("Сначала выключи защиту.".into());
+            }
+            Ok(Report::Settings {
+                snapshot: settings_from(&st),
+                notice: Some("Импорт Mixin.yaml выполнен.".into()),
+                connection: Some(connection_from(&st)),
+            })
+        }
         Job::SettingsCheckUpdate => Ok(Report::UpdateChecked(UpdateStatus {
             current_version: "0.6.0-preview.4".into(),
             latest_version: Some("0.7.0".into()),

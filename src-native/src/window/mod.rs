@@ -36,6 +36,7 @@ pub const TRAY: u32 = WM_APP + 2;
 const DONE: u32 = WM_APP + 3;
 const AUTOMATION: u32 = WM_APP + 4;
 const PROGRESS: u32 = WM_APP + 5;
+const EN_SETFOCUS: u32 = 0x0100;
 const EN_CHANGE: u32 = 0x0300;
 
 thread_local! {
@@ -632,6 +633,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 return LRESULT(brush.0 as isize);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        WM_COMMAND if ((wp.0 >> 16) as u32) == EN_SETFOCUS => {
+            with(|s| {
+                if let Some(id) = s.edits.id_for_hwnd(HWND(lp.0 as _)) {
+                    s.form.set_focus(id);
+                    s.screen.focus = id;
+                    s.invalidate();
+                }
+            });
         }
         WM_COMMAND if ((wp.0 >> 16) as u32) == EN_CHANGE => {
             with(|s| {

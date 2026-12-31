@@ -2,8 +2,8 @@
 //! group editor with selectors and cycle-safe includes).
 use super::{
     widgets::{
-        button, danger_button, main_button, pager, readonly_field, safe_label, select, text_field,
-        toggle, NEXT, PAGE, PREVIOUS,
+        button, clamp_offset, danger_button, main_button, pager, readonly_field, safe_label,
+        select, text_field, toggle, NEXT, PAGE, PREVIOUS,
     },
     ConfirmAction, Effect, FilePickerKind, Page, Screen, BACK, PROCESSES, REFRESH,
 };
@@ -180,7 +180,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
         return rows;
     }
 
-    for (i, g) in snap.groups.iter().skip(s.offset).take(PAGE).enumerate() {
+    let offset = clamp_offset(s.offset, snap.groups.len());
+    for (i, g) in snap.groups.iter().skip(offset).take(PAGE).enumerate() {
         let title = safe_label(&g.title, &g.id);
         let summary = format!(
             "Условий: {} · вложенных: {} · {}",
@@ -360,7 +361,8 @@ pub fn edit_rows(s: &Screen) -> Vec<SettingRow> {
         ));
     }
 
-    let validation_err = validate_group_draft(draft, &s.processes.original).err();
+    let validation_err =
+        validate_group_draft(draft, &s.processes.original, s.processes.editing_existing).err();
     let mut save_btn = main_button(
         button(
             EDIT_SAVE,
@@ -410,7 +412,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (GROUP_FIND_BASE..GROUP_STOP_BASE).contains(&x) => {
-            let idx = s.offset + (x - GROUP_FIND_BASE) as usize;
+            let idx = clamp_offset(s.offset, s.processes.original.len())
+                + (x - GROUP_FIND_BASE) as usize;
             if let Some(g) = s.processes.original.get(idx).cloned() {
                 return s.start(Job::ProcessesRun {
                     id: g.id,
@@ -421,7 +424,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (GROUP_STOP_BASE..GROUP_NET_BASE).contains(&x) => {
-            let idx = s.offset + (x - GROUP_STOP_BASE) as usize;
+            let idx = clamp_offset(s.offset, s.processes.original.len())
+                + (x - GROUP_STOP_BASE) as usize;
             if let Some(g) = s.processes.original.get(idx).cloned() {
                 s.open_confirm(
                     ConfirmAction::ProcessStop {
@@ -435,7 +439,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (GROUP_NET_BASE..GROUP_EDIT_BASE).contains(&x) => {
-            let idx = s.offset + (x - GROUP_NET_BASE) as usize;
+            let idx = clamp_offset(s.offset, s.processes.original.len())
+                + (x - GROUP_NET_BASE) as usize;
             let trusted = s.processes.snapshot.as_ref().is_some_and(|sn| sn.trusted);
             if let Some(g) = s.processes.original.get(idx).cloned() {
                 let blocked_now = g.network_state != NetworkStateView::Off;
@@ -458,7 +463,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if x >= GROUP_EDIT_BASE => {
-            let idx = s.offset + (x - GROUP_EDIT_BASE) as usize;
+            let idx = clamp_offset(s.offset, s.processes.original.len())
+                + (x - GROUP_EDIT_BASE) as usize;
             if let Some(g) = s.processes.original.get(idx).cloned() {
                 if g.edit_disabled_reason().is_some() {
                     return Effect::None;
@@ -511,14 +517,20 @@ pub fn invoke_edit(s: &mut Screen, id: u32) -> Effect {
             let Some(draft) = s.processes.draft.clone() else {
                 return Effect::None;
             };
-            if let Err(msg) = validate_group_draft(&draft, &s.processes.original) {
+            if let Err(msg) =
+                validate_group_draft(&draft, &s.processes.original, s.processes.editing_existing)
+            {
                 s.processes.form_error = Some(msg.into());
                 return Effect::None;
             }
             let original = s.processes.original.clone();
             let mut next = original.clone();
-            if let Some(existing) = next.iter_mut().find(|g| g.id == draft.id) {
-                *existing = draft;
+            if s.processes.editing_existing {
+                if let Some(existing) = next.iter_mut().find(|g| g.id == draft.id) {
+                    *existing = draft;
+                } else {
+                    next.push(draft);
+                }
             } else {
                 next.push(draft);
             }

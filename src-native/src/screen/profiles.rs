@@ -1,8 +1,8 @@
 //! Stage 3A: Profiles & VPN screen (import, subscriptions, provision, ping-all progress, filters).
 use super::{
     widgets::{
-        button, danger_button, main_button, pager, readonly_field, safe_label, select, text_field,
-        toggle, NEXT, PAGE, PREVIOUS,
+        button, clamp_offset, danger_button, main_button, pager, readonly_field, safe_label,
+        select, text_field, toggle, NEXT, PAGE, PREVIOUS,
     },
     ConfirmAction, Effect, FilePickerKind, Page, Screen, BACK, PROFILES, REFRESH,
 };
@@ -348,7 +348,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
                     "0",
                 ));
             } else {
-                for (i, node) in filtered.iter().skip(s.offset).take(PAGE).enumerate() {
+                let offset = clamp_offset(s.offset, filtered.len());
+                for (i, node) in filtered.iter().skip(offset).take(PAGE).enumerate() {
                     let is_active = snap.active_node_id.as_deref() == Some(node.id.as_str());
                     let delay_str = match s.profiles.delays.get(&node.id) {
                         Some(NodeDelay::Ms(ms)) => format!("{ms} мс"),
@@ -405,10 +406,11 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
                     "0",
                 ));
             } else {
+                let offset = clamp_offset(s.offset, snap.subscriptions.len());
                 for (i, sub) in snap
                     .subscriptions
                     .iter()
-                    .skip(s.offset)
+                    .skip(offset)
                     .take(PAGE)
                     .enumerate()
                 {
@@ -516,12 +518,18 @@ pub fn import_rows(s: &Screen) -> Vec<SettingRow> {
             ));
         }
         if snap.v2rayn_mixin_available {
-            rows.push(button(
+            let lock_reason = s
+                .data
+                .as_ref()
+                .and_then(crate::view::Connection::settings_disabled_reason);
+            let mut mixin_row = button(
                 IMPORT_MIXIN,
                 "Импорт Mixin.yaml из v2rayN",
-                "Перенести правила, исключения TUN и YAML-профили из v2rayN",
+                lock_reason.unwrap_or("Перенести правила, исключения TUN и YAML-профили из v2rayN"),
                 "Импортировать",
-            ));
+            );
+            mixin_row.enabled = lock_reason.is_none();
+            rows.push(mixin_row);
         }
     }
     rows
@@ -600,7 +608,12 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (SUB_REFRESH_BASE..SUB_DELETE_BASE).contains(&x) => {
-            let idx = s.offset + (x - SUB_REFRESH_BASE) as usize;
+            let len = s
+                .profiles
+                .snapshot
+                .as_ref()
+                .map_or(0, |sn| sn.subscriptions.len());
+            let idx = clamp_offset(s.offset, len) + (x - SUB_REFRESH_BASE) as usize;
             if let Some(sub) = s
                 .profiles
                 .snapshot
@@ -613,7 +626,12 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (SUB_DELETE_BASE..NODE_SELECT_BASE).contains(&x) => {
-            let idx = s.offset + (x - SUB_DELETE_BASE) as usize;
+            let len = s
+                .profiles
+                .snapshot
+                .as_ref()
+                .map_or(0, |sn| sn.subscriptions.len());
+            let idx = clamp_offset(s.offset, len) + (x - SUB_DELETE_BASE) as usize;
             if let Some(sub) = s
                 .profiles
                 .snapshot
@@ -632,11 +650,12 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (NODE_SELECT_BASE..NODE_PING_BASE).contains(&x) => {
-            let idx = s.offset + (x - NODE_SELECT_BASE) as usize;
+            let filtered = s.profiles.filtered_nodes();
+            let idx = clamp_offset(s.offset, filtered.len()) + (x - NODE_SELECT_BASE) as usize;
             if !s.profiles.snapshot.as_ref().is_some_and(|sn| sn.is_managed) {
                 return Effect::None;
             }
-            if let Some(node) = s.profiles.filtered_nodes().get(idx).cloned() {
+            if let Some(node) = filtered.get(idx).cloned() {
                 s.open_confirm(
                     ConfirmAction::Core(Job::ProfilesSwitchNode(Server {
                         id: node.id,
@@ -648,7 +667,8 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (NODE_PING_BASE..NODE_DELETE_BASE).contains(&x) => {
-            let idx = s.offset + (x - NODE_PING_BASE) as usize;
+            let filtered = s.profiles.filtered_nodes();
+            let idx = clamp_offset(s.offset, filtered.len()) + (x - NODE_PING_BASE) as usize;
             if s.profiles
                 .snapshot
                 .as_ref()
@@ -656,14 +676,15 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             {
                 return Effect::None;
             }
-            if let Some(node) = s.profiles.filtered_nodes().get(idx).cloned() {
+            if let Some(node) = filtered.get(idx).cloned() {
                 return s.start(Job::ProfilesPingNode(node.id));
             }
             Effect::None
         }
         x if x >= NODE_DELETE_BASE => {
-            let idx = s.offset + (x - NODE_DELETE_BASE) as usize;
-            if let Some(node) = s.profiles.filtered_nodes().get(idx).cloned() {
+            let filtered = s.profiles.filtered_nodes();
+            let idx = clamp_offset(s.offset, filtered.len()) + (x - NODE_DELETE_BASE) as usize;
+            if let Some(node) = filtered.get(idx).cloned() {
                 s.open_confirm(
                     ConfirmAction::DeleteNode {
                         id: node.id,
@@ -713,7 +734,17 @@ pub fn invoke_import(s: &mut Screen, id: u32) -> Effect {
         }
         IMPORT_FILE => Effect::PickFile(FilePickerKind::ProfileImport),
         IMPORT_V2RAYTUN => s.start(Job::ProfilesImportV2rayTun),
-        IMPORT_MIXIN => s.start(Job::SettingsImportMixin(None)),
+        IMPORT_MIXIN => {
+            if let Some(reason) = s
+                .data
+                .as_ref()
+                .and_then(crate::view::Connection::settings_disabled_reason)
+            {
+                s.profiles.form_error = Some(reason.into());
+                return Effect::None;
+            }
+            s.start(Job::ProfilesImportMixin)
+        }
         _ => Effect::None,
     }
 }

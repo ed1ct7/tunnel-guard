@@ -2,8 +2,8 @@
 //! close connections, direct-exit history, core log management).
 use super::{
     widgets::{
-        button, danger_button, format_bytes, main_button, pager, readonly_field, safe_label,
-        select, text_field, NEXT, PAGE, PREVIOUS,
+        button, clamp_offset, danger_button, format_bytes, main_button, pager, readonly_field,
+        safe_label, select, text_field, NEXT, PAGE, PREVIOUS,
     },
     ConfirmAction, Effect, Page, Screen, BACK, REFRESH, TRAFFIC,
 };
@@ -242,7 +242,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
                     "0",
                 ));
             } else {
-                for (i, c) in list.iter().skip(s.offset).take(PAGE).enumerate() {
+                let offset = clamp_offset(s.offset, list.len());
+                for (i, c) in list.iter().skip(offset).take(PAGE).enumerate() {
                     let dest = if !c.host.is_empty() {
                         format!("{}:{}", c.host, c.destination_port)
                     } else {
@@ -305,7 +306,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
                     "0",
                 ));
             } else {
-                for (i, d) in list.iter().skip(s.offset).take(PAGE).enumerate() {
+                let offset = clamp_offset(s.offset, list.len());
+                for (i, d) in list.iter().skip(offset).take(PAGE).enumerate() {
                     let dest = if !d.host.is_empty() {
                         format!("{}:{}", d.host, d.destination_port)
                     } else {
@@ -364,7 +366,8 @@ pub fn rows(s: &Screen) -> Vec<SettingRow> {
                     "0",
                 ));
             } else {
-                for (i, log) in list.iter().skip(s.offset).take(PAGE).enumerate() {
+                let offset = clamp_offset(s.offset, list.len());
+                for (i, log) in list.iter().skip(offset).take(PAGE).enumerate() {
                     rows.push(readonly_field(
                         LOG_ROW_BASE + i as u32,
                         format!("{} · {}", log.level.label(), safe_label(&log.time, "—")),
@@ -433,8 +436,9 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (CONN_ROUTE_BASE..CONN_CLOSE_BASE).contains(&x) => {
-            let idx = s.offset + (x - CONN_ROUTE_BASE) as usize;
-            if let Some(c) = s.traffic.filtered_connections().get(idx).cloned() {
+            let list = s.traffic.filtered_connections();
+            let idx = clamp_offset(s.offset, list.len()) + (x - CONN_ROUTE_BASE) as usize;
+            if let Some(c) = list.get(idx).cloned() {
                 if let Some((kind, value)) = quick_route_spec(&c.host, &c.process) {
                     let target = if c.route_kind == RouteKindView::Direct {
                         "PROXY"
@@ -452,15 +456,17 @@ pub fn invoke(s: &mut Screen, id: u32) -> Effect {
             Effect::None
         }
         x if (CONN_CLOSE_BASE..HIST_ROUTE_BASE).contains(&x) => {
-            let idx = s.offset + (x - CONN_CLOSE_BASE) as usize;
-            if let Some(c) = s.traffic.filtered_connections().get(idx).cloned() {
+            let list = s.traffic.filtered_connections();
+            let idx = clamp_offset(s.offset, list.len()) + (x - CONN_CLOSE_BASE) as usize;
+            if let Some(c) = list.get(idx).cloned() {
                 return s.start(Job::TrafficCloseConnection(c.id));
             }
             Effect::None
         }
         x if (HIST_ROUTE_BASE..LOG_ROW_BASE).contains(&x) => {
-            let idx = s.offset + (x - HIST_ROUTE_BASE) as usize;
-            if let Some(d) = s.traffic.filtered_history().get(idx).cloned() {
+            let list = s.traffic.filtered_history();
+            let idx = clamp_offset(s.offset, list.len()) + (x - HIST_ROUTE_BASE) as usize;
+            if let Some(d) = list.get(idx).cloned() {
                 if let Some((kind, value)) = quick_route_spec(&d.host, &d.process) {
                     return s.start(Job::TrafficQuickRoute {
                         kind,
