@@ -27,6 +27,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0},
+    NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+        TCP_TABLE_OWNER_PID_LISTENER,
+    },
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
@@ -34,8 +38,9 @@ use windows_sys::Win32::{
         },
         Threading::{
             CreateMutexW, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
-            ReleaseMutex, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            ReleaseMutex, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, INFINITE,
+            PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
         },
     },
     UI::{
@@ -317,6 +322,170 @@ unsafe fn process_path(pid: u32) -> Option<PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         PathBuf::from(std::ffi::OsString::from_wide(&buffer[..size as usize]))
     })
+}
+
+fn normalize_win_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.replace('/', "\\").to_lowercase()
+}
+
+pub(crate) fn same_image_path(a: &Path, b: &Path) -> bool {
+    if normalize_win_path(a) == normalize_win_path(b) {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => normalize_win_path(&ca) == normalize_win_path(&cb),
+        _ => false,
+    }
+}
+
+pub(crate) fn process_image_path(pid: u32) -> Option<PathBuf> {
+    unsafe { process_path(pid) }
+}
+
+/// PIDs of running processes whose full image path matches `target_exe`.
+pub(crate) fn running_pids_for_image(target_exe: &Path) -> Vec<u32> {
+    let Some(expected_name) = target_exe.file_name().and_then(OsStr::to_str) else {
+        return Vec::new();
+    };
+    let mut pids = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
+            return pids;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+            if name.eq_ignore_ascii_case(expected_name)
+                && process_path(entry.th32ProcessID)
+                    .is_some_and(|img| same_image_path(&img, target_exe))
+            {
+                pids.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    pids
+}
+
+/// PIDs owning an IPv4 TCP listening socket on `127.0.0.1:<port>` or `0.0.0.0:<port>`.
+pub(crate) fn loopback_tcp_listener_pids(port: u16) -> Vec<u32> {
+    const AF_INET: u32 = 2;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
+
+    let mut size: u32 = 0;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut ok = false;
+    for _ in 0..4 {
+        let ptr = if buf.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buf.as_mut_ptr().cast()
+        };
+        let code = unsafe {
+            GetExtendedTcpTable(ptr, &mut size, 0, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0)
+        };
+        if code == 0 {
+            ok = true;
+            break;
+        }
+        if code == ERROR_INSUFFICIENT_BUFFER && size > 0 {
+            buf.resize(size as usize, 0);
+            continue;
+        }
+        return Vec::new();
+    }
+    if !ok || buf.len() < std::mem::size_of::<u32>() {
+        return Vec::new();
+    }
+
+    let count = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<u32>()) } as usize;
+    let rows_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+    let row_size = std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+    let mut pids = Vec::new();
+    for i in 0..count {
+        let Some(offset) = i
+            .checked_mul(row_size)
+            .and_then(|n| rows_offset.checked_add(n))
+        else {
+            break;
+        };
+        if offset.saturating_add(row_size) > buf.len() {
+            break;
+        }
+        let row = unsafe {
+            std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<MIB_TCPROW_OWNER_PID>())
+        };
+        let local_port = u16::from_be(row.dwLocalPort as u16);
+        if local_port == port
+            && (row.dwLocalAddr == loopback || row.dwLocalAddr == 0)
+            && row.dwOwningPid != 0
+            && !pids.contains(&row.dwOwningPid)
+        {
+            pids.push(row.dwOwningPid);
+        }
+    }
+    pids
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TerminateOutcome {
+    Terminated,
+    NotFound,
+    AccessDenied,
+    Failed,
+}
+
+/// Terminate `pid` and wait up to `wait` for the OS to finish tearing down the process.
+pub(crate) fn terminate_process(pid: u32, wait: Duration) -> TerminateOutcome {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return match io::Error::last_os_error().raw_os_error() {
+                Some(ERROR_INVALID_PARAMETER) => TerminateOutcome::NotFound,
+                Some(ERROR_ACCESS_DENIED) => TerminateOutcome::AccessDenied,
+                _ => TerminateOutcome::Failed,
+            };
+        }
+        let terminated = TerminateProcess(handle, 0);
+        if terminated == 0 {
+            let err = io::Error::last_os_error().raw_os_error();
+            let already_exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+            CloseHandle(handle);
+            if already_exited {
+                return TerminateOutcome::Terminated;
+            }
+            return if err == Some(ERROR_ACCESS_DENIED) {
+                TerminateOutcome::AccessDenied
+            } else {
+                TerminateOutcome::Failed
+            };
+        }
+        let wait_ms = wait.as_millis().min(u32::MAX as u128) as u32;
+        let waited = WaitForSingleObject(handle, wait_ms);
+        CloseHandle(handle);
+        if waited == WAIT_OBJECT_0 {
+            TerminateOutcome::Terminated
+        } else {
+            TerminateOutcome::Failed
+        }
+    }
 }
 
 /// Entry point of the GUI's elevated `--firewall-worker`: like `worker`, and
@@ -776,5 +945,17 @@ mod tests {
         };
         let report = |_: Progress| panic!("no events expected");
         assert_eq!(file.watch(&report, || 5), 5);
+    }
+
+    #[test]
+    fn same_image_path_handles_case_slashes_and_verbatim_prefix() {
+        assert!(same_image_path(
+            Path::new(r"C:\Users\Admin\AppData\Local\TunnelGuard\core\mihomo.exe"),
+            Path::new(r"\\?\c:/users/admin/appdata/local/tunnelguard/core/MIHOMO.EXE"),
+        ));
+        assert!(!same_image_path(
+            Path::new(r"C:\Users\Admin\AppData\Local\TunnelGuard\core\mihomo.exe"),
+            Path::new(r"C:\Tools\v2rayN\bin\mihomo\mihomo.exe"),
+        ));
     }
 }

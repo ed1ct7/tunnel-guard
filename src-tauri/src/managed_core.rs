@@ -7,7 +7,7 @@ use crate::{
     rules::{self, DIRECT_DEFAULT},
     settings::{
         atomic_write, core_exe_path, load_settings, lock_config, managed_core_default_path,
-        storage, CoreLogLevel, CoreMode, DnsMode, Settings, TunStack,
+        storage, storage_path, CoreLogLevel, CoreMode, DnsMode, Settings, TunStack,
     },
     Result,
 };
@@ -816,24 +816,227 @@ fn read_last_core_error() -> Option<String> {
 
 // ------------------------------------------------------------------ Process spawn / stop
 
-fn stop_existing_pid() {
-    let Ok(p) = pid_path() else { return };
-    if let Ok(text) = fs::read_to_string(&p) {
-        if let Ok(pid) = text.trim().parse::<u32>() {
-            #[cfg(windows)]
-            {
-                let mut cmd = Command::new("taskkill.exe");
-                cmd.args(["/F", "/PID", &pid.to_string()]);
-                cmd.creation_flags(CREATE_NO_WINDOW);
-                let _ = cmd.output();
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = Command::new("kill").arg(pid.to_string()).output();
+fn existing_pid_path() -> Result<PathBuf> {
+    Ok(storage_path()?.join(RUNTIME_DIR).join(PID_FILE))
+}
+
+fn managed_core_candidate_exes(settings: &Settings) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let managed = Settings {
+        core_mode: CoreMode::ManagedMihomo,
+        ..settings.clone()
+    };
+    if let Ok(exe) = core_exe_path(&managed) {
+        out.push(exe);
+    }
+    if let Ok(base) = storage_path() {
+        let name = if cfg!(windows) {
+            "mihomo.exe"
+        } else {
+            "mihomo"
+        };
+        let default_exe = base.join("core").join(name);
+        #[cfg(windows)]
+        let duplicate = out
+            .iter()
+            .any(|p| crate::windows::same_image_path(p, &default_exe));
+        #[cfg(not(windows))]
+        let duplicate = out.iter().any(|p| p == &default_exe);
+        if !duplicate {
+            out.push(default_exe);
+        }
+    }
+    out
+}
+
+fn is_mihomo_exe_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("mihomo.exe") || name.eq_ignore_ascii_case("mihomo")
+        })
+}
+
+#[cfg(windows)]
+fn is_managed_mihomo_image(image: &Path, candidates: &[PathBuf]) -> bool {
+    candidates
+        .iter()
+        .any(|candidate| crate::windows::same_image_path(image, candidate))
+        || is_mihomo_exe_name(image)
+}
+
+#[cfg(windows)]
+fn should_remove_pid_file(outcome: crate::windows::TerminateOutcome) -> bool {
+    matches!(
+        outcome,
+        crate::windows::TerminateOutcome::Terminated | crate::windows::TerminateOutcome::NotFound
+    )
+}
+
+fn is_managed_core_alive(settings: &Settings) -> bool {
+    if http::get_json(settings.controller_port, "/version", None).is_ok() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        for exe in managed_core_candidate_exes(settings) {
+            if !crate::windows::running_pids_for_image(&exe).is_empty() {
+                return true;
             }
         }
     }
-    let _ = fs::remove_file(p);
+    false
+}
+
+fn wait_for_core_shutdown(settings: &Settings, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !is_managed_core_alive(settings) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(windows)]
+fn stop_managed_core_direct(settings: &Settings) -> Result<()> {
+    use crate::windows::{
+        loopback_tcp_listener_pids, process_image_path, running_pids_for_image, terminate_process,
+        TerminateOutcome,
+    };
+
+    let candidates = managed_core_candidate_exes(settings);
+    let mut attempted_pids: HashSet<u32> = HashSet::new();
+    let mut terminated_any = false;
+    let mut access_denied = false;
+
+    // 1. Stop PID recorded in runtime/core.pid, preserving the file if termination needs elevation.
+    if let Ok(pid_file) = existing_pid_path() {
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            match text.trim().parse::<u32>() {
+                Ok(pid) if pid != 0 => {
+                    let verified_non_mihomo = process_image_path(pid)
+                        .is_some_and(|img| !is_managed_mihomo_image(&img, &candidates));
+                    if verified_non_mihomo {
+                        // PID was recycled by an unrelated process; clear the stale file.
+                        let _ = fs::remove_file(&pid_file);
+                    } else {
+                        attempted_pids.insert(pid);
+                        let outcome = terminate_process(pid, Duration::from_secs(5));
+                        if outcome == TerminateOutcome::Terminated {
+                            terminated_any = true;
+                        } else if outcome == TerminateOutcome::AccessDenied {
+                            access_denied = true;
+                        }
+                        if should_remove_pid_file(outcome) {
+                            let _ = fs::remove_file(&pid_file);
+                        }
+                    }
+                }
+                _ => {
+                    let _ = fs::remove_file(&pid_file);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: stop any running process matching TunDeck's managed mihomo.exe path
+    //    (covers missing/deleted core.pid or orphaned instances).
+    for exe in &candidates {
+        for pid in running_pids_for_image(exe) {
+            if !attempted_pids.insert(pid) {
+                continue;
+            }
+            match terminate_process(pid, Duration::from_secs(5)) {
+                TerminateOutcome::Terminated => terminated_any = true,
+                TerminateOutcome::AccessDenied => access_denied = true,
+                _ => {}
+            }
+        }
+    }
+
+    let stopped = if terminated_any {
+        wait_for_core_shutdown(settings, Duration::from_secs(3))
+    } else {
+        !is_managed_core_alive(settings)
+    };
+    if stopped {
+        if let Ok(pid_file) = existing_pid_path() {
+            let _ = fs::remove_file(pid_file);
+        }
+        return Ok(());
+    }
+
+    // 3. Final fallback: if the Mihomo controller port is still responding, locate the
+    //    listening process on 127.0.0.1:<controller_port> and stop it if it is mihomo.exe.
+    let mut terminated_fallback = false;
+    if http::get_json(settings.controller_port, "/version", None).is_ok() {
+        for pid in loopback_tcp_listener_pids(settings.controller_port) {
+            if !attempted_pids.insert(pid) {
+                continue;
+            }
+            let allowed = match process_image_path(pid) {
+                Some(img) => is_managed_mihomo_image(&img, &candidates),
+                None => false,
+            };
+            if !allowed {
+                continue;
+            }
+            match terminate_process(pid, Duration::from_secs(5)) {
+                TerminateOutcome::Terminated => terminated_fallback = true,
+                TerminateOutcome::AccessDenied => access_denied = true,
+                _ => {}
+            }
+        }
+    }
+
+    let stopped_after_fallback = if terminated_fallback {
+        wait_for_core_shutdown(settings, Duration::from_secs(3))
+    } else {
+        !is_managed_core_alive(settings)
+    };
+    if stopped_after_fallback {
+        if let Ok(pid_file) = existing_pid_path() {
+            let _ = fs::remove_file(pid_file);
+        }
+        return Ok(());
+    }
+
+    if access_denied {
+        Err(
+            "Недостаточно прав для остановки процесса mihomo.exe (требуются права администратора)."
+                .into(),
+        )
+    } else {
+        Err("Не удалось остановить ядро Mihomo.".into())
+    }
+}
+
+#[cfg(not(windows))]
+fn stop_managed_core_direct(settings: &Settings) -> Result<()> {
+    if let Ok(pid_file) = existing_pid_path() {
+        if let Ok(text) = fs::read_to_string(&pid_file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                let output = Command::new("kill").arg(pid.to_string()).output();
+                if output.is_ok_and(|o| o.status.success()) {
+                    let _ = fs::remove_file(&pid_file);
+                }
+            } else {
+                let _ = fs::remove_file(&pid_file);
+            }
+        }
+    }
+    if wait_for_core_shutdown(settings, Duration::from_secs(3)) {
+        if let Ok(pid_file) = existing_pid_path() {
+            let _ = fs::remove_file(pid_file);
+        }
+        Ok(())
+    } else {
+        Err("Не удалось остановить ядро Mihomo.".into())
+    }
 }
 
 fn spawn_mihomo_direct() -> Result<()> {
@@ -845,7 +1048,7 @@ fn spawn_mihomo_direct() -> Result<()> {
     let rt = runtime_dir()?;
     let (cfg_path, _) = write_runtime_config()?;
 
-    stop_existing_pid();
+    stop_managed_core_direct(&settings)?;
 
     let log_file = fs::OpenOptions::new()
         .create(true)
@@ -902,10 +1105,7 @@ pub(crate) fn core_worker(args: &[String]) -> i32 {
     let action = args.first().map(String::as_str).unwrap_or_default();
     let res = match action {
         "start" | "restart" => spawn_mihomo_direct(),
-        "stop" => {
-            stop_existing_pid();
-            Ok(())
-        }
+        "stop" => load_settings().and_then(|s| stop_managed_core_direct(&s)),
         _ => Err("Неизвестная команда core-worker.".into()),
     };
     match res {
@@ -946,23 +1146,30 @@ pub(crate) fn start_core(parent_hwnd: isize) -> Result<ManagedCoreStatus> {
 }
 
 pub(crate) fn stop_core(parent_hwnd: isize) -> Result<ManagedCoreStatus> {
+    let settings = load_settings()?;
     #[cfg(windows)]
     {
         if crate::windows::is_admin() {
-            stop_existing_pid();
+            stop_managed_core_direct(&settings)?;
         } else {
-            // Try direct stop first; if process is elevated, elevate stop worker
-            stop_existing_pid();
-            let settings = load_settings()?;
-            if http::get_json(settings.controller_port, "/version", None).is_ok() {
+            // Try stopping directly first without deleting core.pid on AccessDenied.
+            // If the managed core runs elevated (normal for TUN), escalate to `--core-worker stop`.
+            let direct = stop_managed_core_direct(&settings);
+            if direct.is_err() || is_managed_core_alive(&settings) {
                 crate::windows::elevate_core_worker(parent_hwnd, "stop")?;
+                if !wait_for_core_shutdown(&settings, Duration::from_secs(4)) {
+                    return Err(
+                        "Не удалось остановить ядро Mihomo. Попробуй завершить mihomo.exe от имени администратора."
+                            .into(),
+                    );
+                }
             }
         }
     }
     #[cfg(not(windows))]
     {
         let _ = parent_hwnd;
-        stop_existing_pid();
+        stop_managed_core_direct(&settings)?;
     }
     status()
 }
@@ -1083,5 +1290,27 @@ mod tests {
             .filter(|v| v.as_str() == Some("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"))
             .count();
         assert_eq!(cidr_count, 1);
+    }
+
+    #[test]
+    fn recognizes_mihomo_executable_names() {
+        assert!(is_mihomo_exe_name(Path::new(
+            r"C:\Users\Admin\AppData\Local\TunnelGuard\core\mihomo.exe"
+        )));
+        assert!(is_mihomo_exe_name(Path::new("/usr/local/bin/MIHOMO")));
+        assert!(!is_mihomo_exe_name(Path::new(
+            r"C:\Windows\System32\notepad.exe"
+        )));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preserves_pid_file_when_termination_denied_or_failed() {
+        use crate::windows::TerminateOutcome;
+
+        assert!(should_remove_pid_file(TerminateOutcome::Terminated));
+        assert!(should_remove_pid_file(TerminateOutcome::NotFound));
+        assert!(!should_remove_pid_file(TerminateOutcome::AccessDenied));
+        assert!(!should_remove_pid_file(TerminateOutcome::Failed));
     }
 }
