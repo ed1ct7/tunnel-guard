@@ -1,9 +1,13 @@
+//! Main Win32 window host: Direct2D rendering, UIA, NativeEdit sync, live worker progress.
+pub mod edits;
+
 use crate::{
     eldis::{self, Source, Themes},
-    screen::{Effect, Screen},
-    view::{Job, Report},
+    screen::{Effect, Page, Screen},
+    view::{Job, ProgressEvent, Report},
     Result,
 };
+use edits::EditHost;
 use std::{
     cell::RefCell,
     path::Path,
@@ -31,6 +35,8 @@ pub const OPEN: u32 = WM_APP + 1;
 pub const TRAY: u32 = WM_APP + 2;
 const DONE: u32 = WM_APP + 3;
 const AUTOMATION: u32 = WM_APP + 4;
+const PROGRESS: u32 = WM_APP + 5;
+const EN_CHANGE: u32 = 0x0300;
 
 thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
@@ -40,11 +46,29 @@ pub fn with<T>(f: impl FnOnce(&mut Window) -> T) -> Option<T> {
     WINDOW.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+/// Intercept Tab / Shift+Tab / Escape / Ctrl+A on focused NativeEdit children before TranslateMessage.
+pub fn translate_edit(msg: &MSG) -> bool {
+    let handled = with(|s| {
+        let frame = s.frame.as_ref()?;
+        let action = s.edits.translate(msg, &mut s.form, frame)?;
+        let op = s.handle_action(action);
+        Some((s.hwnd, op))
+    })
+    .flatten();
+    if let Some((hwnd, op)) = handled {
+        effect(hwnd, op);
+        true
+    } else {
+        false
+    }
+}
+
 pub struct Window {
     pub hwnd: HWND,
     pub screen: Screen,
     pub form: Form,
     pub frame: Option<Frame>,
+    pub edits: EditHost,
     pub dpi: u32,
     pub theme: NativeTheme,
     pub themes: Themes,
@@ -56,6 +80,8 @@ pub struct Window {
     requests: Receiver<Request>,
     results: Receiver<(bool, Result<Report>)>,
     sender: Sender<(bool, Result<Report>)>,
+    progress_rx: Receiver<ProgressEvent>,
+    progress_tx: Sender<ProgressEvent>,
     pub polling: bool,
     discard_poll: bool,
     pub paint_count: u64,
@@ -89,11 +115,11 @@ pub fn create(root: &Path) -> Result<HWND> {
             Default::default(),
             CLASS,
             w!("TunDeck  ·  Подключение"),
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
+            scale_px(640., dpi),
             scale_px(600., dpi),
-            scale_px(568., dpi),
             None,
             None,
             Some(instance),
@@ -113,11 +139,13 @@ pub fn create(root: &Path) -> Result<HWND> {
             PostMessageW(Some(HWND(handle as _)), AUTOMATION, WPARAM(0), LPARAM(0))
         });
         let (sender, results) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
         let state = Window {
             hwnd,
             screen,
             form,
             frame: None,
+            edits: EditHost::default(),
             dpi: get_window_dpi(hwnd),
             theme,
             themes,
@@ -129,6 +157,8 @@ pub fn create(root: &Path) -> Result<HWND> {
             requests,
             results,
             sender,
+            progress_rx,
+            progress_tx,
             polling: false,
             discard_poll: false,
             paint_count: 0,
@@ -143,8 +173,7 @@ pub fn create(root: &Path) -> Result<HWND> {
 }
 
 pub fn app_icon() -> Result<HICON> {
-    let ico = include_bytes!("../../src-tauri/icons/icon.ico");
-    // The executable embeds the original TunDeck ICO. Pick the best small image.
+    let ico = include_bytes!("../../../src-tauri/icons/icon.ico");
     unsafe {
         let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
         let entry = ico[6..]
@@ -171,6 +200,7 @@ impl Window {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
+
     pub fn rebuild(&mut self) {
         let status = if self.theme.palette.is_high_contrast {
             "Высокая контрастность Windows имеет приоритет."
@@ -181,6 +211,12 @@ impl Window {
             Ok(form) => {
                 self.form = form;
                 self.frame = None;
+                if let Err(e) =
+                    self.edits
+                        .reconcile(self.hwnd, &self.form, self.dpi, &self.theme, &self.fonts)
+                {
+                    self.paint_error = Some(e);
+                }
             }
             Err(e) => self.paint_error = Some(e),
         }
@@ -203,6 +239,7 @@ impl Window {
     pub fn set_theme(&mut self, theme: NativeTheme) -> Result<()> {
         self.fonts = win(TextFormats::new(&self.factory, theme.density))?;
         self.theme = theme;
+        self.edits.restyle(self.dpi, &self.theme, &self.fonts);
         self.frame = None;
         self.invalidate();
         Ok(())
@@ -226,6 +263,7 @@ impl Window {
         let frame = self
             .form
             .layout(w, h, dpi, &self.theme, &self.factory, &self.fonts)?;
+        self.edits.place_all(&self.form, &frame, self.origin);
         let mut origin = POINT { x: left, y: top };
         unsafe {
             win(ClientToScreen(self.hwnd, &mut origin).ok())?;
@@ -239,14 +277,9 @@ impl Window {
         if self.renderer.is_none() {
             self.renderer = Some(win(WindowRenderer::new(self.hwnd, Renderer::D2dSw))?);
         }
-        let heading = self.screen.heading();
-        let subtitle = self.screen.subtitle();
-        let attention = self.screen.error.is_some()
-            || self
-                .screen
-                .data
-                .as_ref()
-                .is_some_and(|d| d.warning.is_some());
+        let heading = self.screen.heading().to_owned();
+        let subtitle = self.screen.subtitle().to_owned();
+        let attention = self.screen.is_attention();
         win(self
             .renderer
             .as_mut()
@@ -266,7 +299,7 @@ impl Window {
                 );
                 Draw::draw_text_clipped(
                     rt,
-                    heading,
+                    &heading,
                     &self.fonts.heading,
                     Rect {
                         left: dx + 16.,
@@ -278,7 +311,7 @@ impl Window {
                 );
                 Draw::draw_text_clipped(
                     rt,
-                    subtitle,
+                    &subtitle,
                     &self.fonts.body,
                     Rect {
                         left: dx + 16.,
@@ -303,6 +336,50 @@ impl Window {
         self.paint_count += 1;
         self.paint_error = None;
         Ok(())
+    }
+
+    fn handle_action(&mut self, action: Action) -> Effect {
+        self.invalidate();
+        match action {
+            Action::Invoke(id) => {
+                let effect = self.screen.invoke(id);
+                if !matches!(
+                    effect,
+                    Effect::Import
+                        | Effect::Shared
+                        | Effect::Reset
+                        | Effect::PickFile(_)
+                        | Effect::CopyText(_)
+                ) {
+                    self.rebuild();
+                }
+                effect
+            }
+            Action::Changed(id) => {
+                self.screen.focus = id;
+                let effect = self.screen.changed(id, &self.form);
+                self.rebuild();
+                effect
+            }
+            Action::Focus(id) => {
+                if self.edits.contains(id) {
+                    self.edits.focus(id);
+                } else {
+                    unsafe {
+                        let _ = SetFocus(Some(self.hwnd));
+                    }
+                }
+                Effect::None
+            }
+            Action::Dismiss => {
+                let effect = self.screen.escape();
+                if effect != Effect::Hide {
+                    self.rebuild();
+                }
+                effect
+            }
+            Action::None => Effect::None,
+        }
     }
 
     fn input(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Effect {
@@ -361,24 +438,7 @@ impl Window {
                 .unwrap_or(Action::None),
             _ => Action::None,
         };
-        self.invalidate();
-        match action {
-            Action::Invoke(id) => {
-                let effect = self.screen.invoke(id);
-                if !matches!(effect, Effect::Import | Effect::Shared | Effect::Reset) {
-                    self.rebuild();
-                }
-                effect
-            }
-            Action::Dismiss => {
-                let effect = self.screen.escape();
-                if effect != Effect::Hide {
-                    self.rebuild();
-                }
-                effect
-            }
-            _ => Effect::None,
-        }
+        self.handle_action(action)
     }
 
     pub fn poll(&mut self) {
@@ -390,25 +450,37 @@ impl Window {
         self.spawn(Job::Refresh, true);
     }
 
-    fn run(&mut self, job: Job) {
-        // A late background snapshot cannot undo a newer explicit command.
+    pub fn run(&mut self, job: Job) {
         self.discard_poll = self.polling;
         self.spawn(job, false);
     }
 
     fn spawn(&mut self, job: Job, passive: bool) {
         let tx = self.sender.clone();
+        let ptx = self.progress_tx.clone();
         let handle = self.hwnd.0 as isize;
         let result = std::thread::Builder::new()
-            .name("connection".into())
+            .name("tundeck-job".into())
             .spawn(move || {
-                let report = std::panic::catch_unwind(|| {
+                let on_progress = move |ev: ProgressEvent| {
+                    if ptx.send(ev).is_ok() {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(handle as _)),
+                                PROGRESS,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                };
+                let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     #[cfg(feature = "live")]
-                    return tunnel_guard::native::execute(job, handle);
+                    return tunnel_guard::native::execute(job, handle, on_progress);
                     #[cfg(feature = "probe")]
-                    return crate::probe::execute(job);
-                })
-                .unwrap_or_else(|_| Err("Сбой проверки. Повторите попытку.".into()));
+                    return crate::probe::execute(job, on_progress);
+                }))
+                .unwrap_or_else(|_| Err("Сбой операции. Повторите попытку.".into()));
                 if tx.send((passive, report)).is_ok() {
                     unsafe {
                         let _ = PostMessageW(Some(HWND(handle as _)), DONE, WPARAM(0), LPARAM(0));
@@ -450,6 +522,10 @@ pub fn reveal(hwnd: HWND) {
     }
 }
 
+pub fn dispatch_effect(hwnd: HWND, op: Effect) {
+    effect(hwnd, op);
+}
+
 fn effect(hwnd: HWND, op: Effect) {
     let theme_changed = matches!(op, Effect::Import | Effect::Shared | Effect::Reset);
     match op {
@@ -471,6 +547,18 @@ fn effect(hwnd: HWND, op: Effect) {
         }
         Effect::Reset => {
             with(|s| s.apply(Source::Reset));
+        }
+        Effect::PickFile(kind) => {
+            #[cfg(feature = "live")]
+            crate::live::pick_file(hwnd, kind);
+            #[cfg(feature = "probe")]
+            crate::probe::pick_file(kind);
+        }
+        Effect::CopyText(text) => {
+            #[cfg(feature = "live")]
+            crate::live::copy_text(hwnd, &text);
+            #[cfg(feature = "probe")]
+            crate::probe::copy_text(&text);
         }
     }
     if theme_changed {
@@ -508,6 +596,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             let rect = *(lp.0 as *const RECT);
             with(|s| {
                 s.dpi = (wp.0 & 0xffff) as u32;
+                s.edits.restyle(s.dpi, &s.theme, &s.fonts);
                 s.frame = None;
                 s.invalidate();
             });
@@ -534,6 +623,23 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             with(|s| {
                 s.frame = None;
                 s.invalidate();
+            });
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
+            if let Some(Some(brush)) =
+                with(|s| s.edits.colors(HWND(lp.0 as _), HDC(wp.0 as _)))
+            {
+                return LRESULT(brush.0 as isize);
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        WM_COMMAND if ((wp.0 >> 16) as u32) == EN_CHANGE => {
+            with(|s| {
+                if let Some((id, value)) = s.edits.handle_en_change(HWND(lp.0 as _), &mut s.form) {
+                    s.screen.focus = id;
+                    s.screen.edit_changed(id, value);
+                    s.rebuild();
+                }
             });
         }
         WM_GETOBJECT => {
@@ -565,6 +671,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             effect(hwnd, op);
         }
+        PROGRESS => {
+            with(|s| {
+                let mut updated = false;
+                while let Ok(ev) = s.progress_rx.try_recv() {
+                    s.screen.progress(ev);
+                    updated = true;
+                }
+                if updated {
+                    s.rebuild();
+                }
+            });
+        }
         DONE => {
             with(|s| {
                 while let Ok((passive, result)) = s.results.try_recv() {
@@ -579,9 +697,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         };
                         #[cfg(feature = "live")]
                         s.tray.update(snapshot);
-                        // Preserve the open report, selection, confirmation and any failure
-                        // awaiting a retry. The service validates again before mutation.
-                        if s.screen.page != crate::screen::Page::Home
+                        if s.screen.page != Page::Home
                             || s.screen.error.is_some()
                             || snapshot == s.screen.data.as_ref()
                         {
@@ -617,7 +733,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_DESTROY => {
             WINDOW.with(|slot| {
-                slot.borrow_mut().take();
+                if let Some(mut win) = slot.borrow_mut().take() {
+                    win.edits.clear();
+                }
             });
             wskit_ui_win::clear_recorded_strategy(hwnd);
             PostQuitMessage(0);

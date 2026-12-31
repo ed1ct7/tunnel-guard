@@ -19,7 +19,8 @@ use tunnel_guard::native::view;
 #[cfg(feature = "probe")]
 mod probe;
 #[cfg(feature = "probe")]
-#[path = "../../src-tauri/src/native/view.rs"]
+#[allow(dead_code)]
+#[path = "../../src-tauri/src/native/view/mod.rs"]
 mod view;
 
 type Result<T> = std::result::Result<T, String>;
@@ -31,10 +32,8 @@ fn main() {
         Win32::UI::WindowsAndMessaging::*,
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [worker, action] = args.as_slice() {
-        if worker == "--core-worker" {
-            std::process::exit(tunnel_guard::native::core_worker(action));
-        }
+    if let Some(code) = tunnel_guard::native::worker_exit_code(&args) {
+        std::process::exit(code);
     }
     if args != ["--live"] && args != ["--live", "--tray"] {
         eprintln!("Opt in with --live [--tray]. See docs/native.md.");

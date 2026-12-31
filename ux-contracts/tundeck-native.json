@@ -1,13 +1,13 @@
 {
   "version": 1,
   "screen": "tundeck/native-connection",
-  "job": "Открыть панель из трея, определить состояние VPN и безопасно управлять встроенным ядром.",
+  "job": "Открыть панель из трея, определить состояние VPN и защиты и безопасно управлять профилями, настройками, маршрутизацией, трафиком и группами процессов.",
   "primaryAction": "connect",
   "modes": [
     {
       "id": "managed",
       "label": "Встроенное ядро",
-      "purpose": "TunDeck запускает подготовленное ядро.",
+      "purpose": "TunDeck запускает подготовленное ядро Mihomo и управляет серверами, защитой, маршрутами, трафиком и процессами.",
       "exclusiveWith": [
         "external"
       ],
@@ -15,11 +15,16 @@
         "connect",
         "disconnect",
         "choose",
+        "guard",
+        "profiles",
+        "settings",
+        "health",
         "refresh",
         "retry",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme",
         "import",
         "shared",
@@ -30,20 +35,26 @@
     {
       "id": "external",
       "label": "Внешний клиент",
-      "purpose": "Управление остаётся в v2rayN.",
+      "purpose": "Управление туннелем остаётся в v2rayN; защита, настройки, маршруты, трафик и процессы доступны без подмены ядра.",
       "exclusiveWith": [
         "managed"
       ],
       "availableActions": [
+        "guard",
+        "profiles",
+        "settings",
+        "health",
         "refresh",
         "retry",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme",
         "import",
         "shared",
-        "reset"
+        "reset",
+        "cancel"
       ]
     }
   ],
@@ -51,17 +62,17 @@
     {
       "id": "status",
       "role": "status",
-      "purpose": "Показать состояние адаптера и защиты."
+      "purpose": "Показать состояние адаптера, защиты и предупреждений."
     },
     {
       "id": "action",
       "role": "primary",
-      "purpose": "Дать действие по текущему режиму."
+      "purpose": "Дать одно главное действие по текущему режиму и состоянию."
     },
     {
       "id": "feedback",
       "role": "feedback",
-      "purpose": "Объяснить запрет или коррекцию ошибки."
+      "purpose": "Объяснить запрет (disabledReason), конфликт правил, прогресс или коррекцию ошибки."
     }
   ],
   "actions": [
@@ -103,6 +114,46 @@
       "group": "selection"
     },
     {
+      "id": "guard",
+      "label": "Включить защиту",
+      "intent": "Подтвердить включение, выключение, восстановление или очистку правил защиты с отображением этапов.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "protection"
+    },
+    {
+      "id": "profiles",
+      "label": "Профили и VPN",
+      "intent": "Импортировать URI/файлы/подписки, подготовить ядро, измерить задержку и отфильтровать серверы.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "settings",
+      "label": "Настройки",
+      "intent": "Редактировать и сохранять параметры с блокировкой при активной защите, поиск v2rayN, Mixin, обновления и MCP.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "health",
+      "label": "Проверить IP и сайты",
+      "intent": "Проверить внешний IP, прокси, DNS, IPv6, доступность сервисов и скорость канала.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
       "id": "refresh",
       "label": "Обновить",
       "intent": "Перечитать состояние адаптера и защиты.",
@@ -134,8 +185,8 @@
     },
     {
       "id": "traffic",
-      "label": "Сводка",
-      "intent": "Показать счётчики и процессы.",
+      "label": "Трафик и журнал",
+      "intent": "Открыть таблицу соединений, поиск, быстрые маршруты, историю прямых выходов и управление логом.",
       "availableIn": [
         "managed",
         "external"
@@ -145,7 +196,17 @@
     {
       "id": "routes",
       "label": "Правила",
-      "intent": "Просмотреть сохранённые правила.",
+      "intent": "Редактировать правила маршрутизации, проверять конфликты, историю и сверять с активным ядром.",
+      "availableIn": [
+        "managed",
+        "external"
+      ],
+      "group": "navigation"
+    },
+    {
+      "id": "processes",
+      "label": "Процессы",
+      "intent": "Управлять группами процессов, поиском, завершением и блокировкой сети через WFP-worker.",
       "availableIn": [
         "managed",
         "external"
@@ -197,7 +258,8 @@
       "label": "Отмена",
       "intent": "Вернуться без выполнения команды.",
       "availableIn": [
-        "managed"
+        "managed",
+        "external"
       ],
       "group": "options"
     }
@@ -212,10 +274,15 @@
       "visibleActions": [
         "connect",
         "choose",
+        "guard",
+        "profiles",
+        "settings",
+        "health",
         "refresh",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme"
       ],
       "requiredAction": "connect"
@@ -225,13 +292,18 @@
       "mode": "managed",
       "kind": "success",
       "meaning": "Встроенное ядро запущено.",
-      "visibleNextStep": "Можно отключить VPN после подтверждения.",
+      "visibleNextStep": "Можно включить защиту или отключить VPN после подтверждения.",
       "visibleActions": [
         "disconnect",
+        "guard",
+        "profiles",
+        "settings",
+        "health",
         "refresh",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme"
       ],
       "requiredAction": "disconnect"
@@ -241,21 +313,24 @@
       "mode": "managed",
       "kind": "empty",
       "meaning": "Нет пригодных серверов.",
-      "visibleNextStep": "Добавьте сервер в основном клиенте.",
+      "visibleNextStep": "Добавьте сервер в разделе «Профили и VPN».",
       "visibleActions": [
+        "profiles",
+        "settings",
         "refresh",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme"
       ],
-      "requiredAction": "refresh"
+      "requiredAction": "profiles"
     },
     {
       "id": "busy",
       "mode": "managed",
       "kind": "busy",
-      "meaning": "Идёт проверка или применение.",
+      "meaning": "Идёт проверка, замер или применение.",
       "visibleNextStep": "Дождитесь результата операции.",
       "visibleActions": [],
       "preserveInput": true
@@ -280,13 +355,29 @@
       "meaning": "Внешний клиент управляет VPN.",
       "visibleNextStep": "Обновите данные или откройте v2rayN.",
       "visibleActions": [
+        "guard",
+        "profiles",
+        "settings",
+        "health",
         "refresh",
         "diagnose",
         "traffic",
         "routes",
+        "processes",
         "theme"
       ],
       "requiredAction": "refresh"
+    },
+    {
+      "id": "settings-locked",
+      "mode": "managed",
+      "kind": "readonly",
+      "meaning": "Настройки заблокированы, пока защита включена.",
+      "visibleNextStep": "Сначала выключите защиту в Обзоре.",
+      "visibleActions": [
+        "refresh"
+      ],
+      "preserveInput": true
     },
     {
       "id": "theme-error",
@@ -311,17 +402,28 @@
   ],
   "success": [
     "Внешний режим не позволяет управлять встроенным ядром.",
-    "Остановка требует подтверждения с фокусом на отмене.",
+    "Опасные и elevated действия требуют подтверждения с фокусом на отмене.",
+    "Редактирование настроек жёстко заблокировано с явной причиной при активной защите.",
     "При ошибке файла сохраняется предыдущая тема."
   ],
   "sources": [
-    "src-native/src/screen.rs",
-    "src-native/src/window.rs",
-    "src-native/src/live.rs",
     "src-native/src/main.rs",
+    "src-native/src/live.rs",
     "src-native/src/eldis/mod.rs",
     "src-native/src/eldis/adapter.rs",
-    "src-native/src/probe.rs",
+    "src-native/src/window/mod.rs",
+    "src-native/src/window/edits.rs",
+    "src-native/src/probe/mod.rs",
+    "src-native/src/probe/mock.rs",
+    "src-native/src/screen/mod.rs",
+    "src-native/src/screen/widgets.rs",
+    "src-native/src/screen/home.rs",
+    "src-native/src/screen/profiles.rs",
+    "src-native/src/screen/settings.rs",
+    "src-native/src/screen/protection.rs",
+    "src-native/src/screen/routing.rs",
+    "src-native/src/screen/traffic.rs",
+    "src-native/src/screen/processes.rs",
     "src-native/src/screen/tests.rs"
   ]
 }
