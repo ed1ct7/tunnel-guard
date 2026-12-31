@@ -1,5 +1,7 @@
 mod system;
 mod wfp;
+#[cfg(feature = "native")]
+pub(crate) use system::installed_for_all_users;
 pub(crate) use system::system_directory;
 pub(crate) use wfp::group_network;
 

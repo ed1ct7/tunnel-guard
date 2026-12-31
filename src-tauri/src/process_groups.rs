@@ -4,11 +4,9 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    path::Path,
-};
+#[cfg(feature = "desktop")]
+use std::collections::BTreeMap;
+use std::{collections::HashSet, fs, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -179,7 +177,7 @@ impl Groups {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) fn load_process_groups() -> Result<Groups> {
     let path = storage_path()?.join("process-groups.json");
     match fs::read(path) {
@@ -195,7 +193,7 @@ pub(crate) fn load_process_groups() -> Result<Groups> {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "desktop", tauri::command)]
 pub(crate) fn save_process_groups(config: Groups, original: Groups) -> Result<()> {
     let _lock = lock_config()?;
     if load_process_groups()? != original {
@@ -240,6 +238,7 @@ fn execute_with_config(id: &str, stop: bool, original: Option<&Groups>) -> Resul
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn run_process_group(id: String, stop: bool, original: Groups) -> Result<Value> {
     tauri::async_runtime::spawn_blocking(move || execute_with_config(&id, stop, Some(&original)))
@@ -247,6 +246,7 @@ pub(crate) async fn run_process_group(id: String, stop: bool, original: Groups) 
         .map_err(|error| error.to_string())?
 }
 
+#[cfg(feature = "desktop")]
 fn window_parent(window: tauri::WebviewWindow) -> Result<Option<isize>> {
     #[cfg(windows)]
     return Ok(Some(
@@ -365,6 +365,7 @@ pub(crate) fn network_access(id: &str, blocked: Option<bool>) -> Result<NetworkS
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn process_network_states() -> Result<BTreeMap<String, NetworkState>> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -381,6 +382,7 @@ pub(crate) async fn process_network_states() -> Result<BTreeMap<String, NetworkS
     .map_err(|error| error.to_string())?
 }
 
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub(crate) async fn set_process_network(
     window: tauri::WebviewWindow,

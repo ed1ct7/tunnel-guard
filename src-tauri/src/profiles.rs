@@ -319,7 +319,7 @@ fn split_alpn(raw: &str) -> Vec<Value> {
         .collect()
 }
 
-fn is_info_dummy(name: &str) -> bool {
+pub(crate) fn is_info_dummy(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower.contains("мест нет")
         || lower.contains("лимит исчерпан")
